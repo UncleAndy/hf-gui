@@ -467,12 +467,14 @@ fn rewrite_link(repo_id: &str, url: &str) -> String {
     }
 }
 
-/// Текст и картинки из raw HTML: теги отбрасываются, `<img>` превращается в
-/// картинку, `<br>` — в перенос.
+/// Текст и картинки из raw HTML: теги форматирования и ссылки сохраняются,
+/// `<img>` превращается в картинку, `<br>` — в перенос.
 fn html_to_inlines(html: &str, repo_id: &str) -> Vec<Inline> {
     let cleaned = strip_script_style(html);
     let mut out: Vec<Inline> = Vec::new();
     let mut text = String::new();
+    let mut style_stack: Vec<Style> = vec![Style::default()];
+    let mut link_stack: Vec<(usize, String)> = Vec::new();
     let mut rest = cleaned.as_str();
     while let Some(lt) = rest.find('<') {
         text.push_str(&rest[..lt]);
@@ -492,9 +494,15 @@ fn html_to_inlines(html: &str, repo_id: &str) -> Vec<Inline> {
             break;
         };
         let tag = &after[..=gt];
-        match tag_name(tag).as_str() {
+        let name = tag_name(tag);
+        let closing = tag
+            .strip_prefix('<')
+            .map(|t| t.trim_start().starts_with('/'))
+            .unwrap_or(false);
+        let style = *style_stack.last().unwrap();
+        match name.as_str() {
             "img" => {
-                push_text(&mut out, &mut text);
+                push_text(&mut out, &mut text, style);
                 if let Some(src) = attr_value(tag, "src") {
                     let src = src.trim().to_string();
                     if !src.is_empty() {
@@ -506,26 +514,79 @@ fn html_to_inlines(html: &str, repo_id: &str) -> Vec<Inline> {
                 }
             }
             "br" => {
-                push_text(&mut out, &mut text);
+                push_text(&mut out, &mut text, style);
                 out.push(Inline::HardBreak);
+            }
+            "b" | "strong" | "i" | "em" | "code" | "s" | "del" => {
+                if closing {
+                    push_text(&mut out, &mut text, style);
+                    if style_stack.len() > 1 {
+                        style_stack.pop();
+                    }
+                } else {
+                    push_text(&mut out, &mut text, style);
+                    let mut next = style;
+                    match name.as_str() {
+                        "b" | "strong" => next.bold = true,
+                        "i" | "em" => next.italic = true,
+                        "code" => next.code = true,
+                        _ => next.strike = true,
+                    }
+                    style_stack.push(next);
+                }
+            }
+            "a" => {
+                if closing {
+                    push_text(&mut out, &mut text, style);
+                    if let Some((start, href)) = link_stack.pop() {
+                        if start <= out.len() {
+                            let runs = out.split_off(start);
+                            match runs.as_slice() {
+                                [Inline::Image { .. }] => {
+                                    // <a><img></a> — оставляем картинку,
+                                    // чтобы она рисовалась, а не ссылкой.
+                                    out.extend(runs);
+                                }
+                                [] => {}
+                                _ => out.push(Inline::Link {
+                                    runs,
+                                    url: rewrite_link(repo_id, &href),
+                                }),
+                            }
+                        }
+                    }
+                } else if let Some(href) = attr_value(tag, "href") {
+                    push_text(&mut out, &mut text, style);
+                    link_stack.push((out.len(), href));
+                }
+            }
+            "p" | "div" if closing => {
+                push_text(&mut out, &mut text, style);
+                if !out.is_empty() && !matches!(out.last(), Some(Inline::HardBreak)) {
+                    out.push(Inline::HardBreak);
+                }
             }
             _ => {}
         }
         rest = &after[gt + 1..];
     }
     text.push_str(rest);
-    push_text(&mut out, &mut text);
+    let style = *style_stack.last().unwrap();
+    push_text(&mut out, &mut text, style);
+    while matches!(out.last(), Some(Inline::HardBreak)) {
+        out.pop();
+    }
     out
 }
 
-fn push_text(out: &mut Vec<Inline>, text: &mut String) {
+fn push_text(out: &mut Vec<Inline>, text: &mut String, style: Style) {
     let decoded = decode_entities(text);
     text.clear();
     let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     if !collapsed.is_empty() {
         out.push(Inline::Text {
             text: collapsed,
-            style: Style::default(),
+            style,
         });
     }
 }
@@ -850,6 +911,22 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn keeps_links_and_formatting_from_raw_html() {
+        let html = "<p align=\"center\"><a href=\"https://example.com/paper\"><b>Paper</b> link</a></p>";
+        let blocks = parse(html, "org/model");
+        let runs = paragraph_runs(&blocks);
+        let link = runs
+            .iter()
+            .find_map(|r| match r {
+                Inline::Link { runs, url } => Some((runs, url)),
+                _ => None,
+            })
+            .expect("ссылка из HTML");
+        assert_eq!(link.1, "https://example.com/paper");
+        assert!(link.0.iter().any(|r| matches!(r, Inline::Text { text, style } if text == "Paper" && style.bold)));
     }
 
     #[test]

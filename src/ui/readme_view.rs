@@ -82,11 +82,8 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
     scrolled.set_hexpand(true);
     scrolled.set_vexpand(true);
     scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
-    let clamp = adw::Clamp::new();
-    clamp.set_maximum_size(920);
-    clamp.set_tightening_threshold(700);
-    clamp.set_child(Some(&content));
-    scrolled.set_child(Some(&clamp));
+    content.set_hexpand(true);
+    scrolled.set_child(Some(&content));
     stack.add_named(&scrolled, Some("content"));
 
     let error_page = adw::StatusPage::builder()
@@ -137,6 +134,40 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         });
     });
 
+    // Масштаб отображения README: Ctrl+Plus / Ctrl+Minus / Ctrl+0.
+    apply_zoom(&handle.content, DEFAULT_ZOOM);
+    let zoom_state = Rc::new(Cell::new(DEFAULT_ZOOM));
+    let zoom_content = handle.content.clone();
+    let key_controller = gtk4::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    key_controller.connect_key_pressed(move |_, keyval, _, state| {
+        if !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+            return gtk4::glib::Propagation::Proceed;
+        }
+        let current = zoom_state.get();
+        let next = match keyval {
+            gtk4::gdk::Key::plus | gtk4::gdk::Key::equal | gtk4::gdk::Key::KP_Add => {
+                Some((current + 1).min(MAX_ZOOM))
+            }
+            gtk4::gdk::Key::minus | gtk4::gdk::Key::KP_Subtract => {
+                Some(current.saturating_sub(1))
+            }
+            gtk4::gdk::Key::_0 => Some(DEFAULT_ZOOM),
+            _ => None,
+        };
+        match next {
+            Some(next) => {
+                if next != current {
+                    zoom_state.set(next);
+                    apply_zoom(&zoom_content, next);
+                }
+                gtk4::glib::Propagation::Stop
+            }
+            None => gtk4::glib::Propagation::Proceed,
+        }
+    });
+    window.add_controller(key_controller);
+
     // При изменении ширины зоны текста пересчитываем размеры крупных картинок.
     let slots_for_notify = handle.ctx.slots.clone();
     let content_for_notify = handle.content.clone();
@@ -164,10 +195,49 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         gtk4::glib::ControlFlow::Continue
     });
 
+    attach_content_margins(&window, &handle.content);
+
     stack.set_visible_child_name("loading");
     toolbar.set_content(Some(&stack));
     window.set_content(Some(&toolbar));
     window.present();
+}
+
+/// Ширина зоны контента README = 95% ширины окна (по 2.5% с боков),
+/// пересчитывается при изменении размера окна (notify::width у GdkSurface).
+fn attach_content_margins(window: &adw::Window, content: &gtk4::Box) {
+    let content = content.clone();
+    let attached = Rc::new(Cell::new(false));
+    window.connect_map(move |window| {
+        if attached.get() {
+            return;
+        }
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        attached.set(true);
+        let content = content.clone();
+        apply_content_margins(&content, surface.width());
+        surface.connect_notify_local(Some("width"), move |surface, _| {
+            apply_content_margins(&content, surface.width());
+        });
+    });
+}
+
+fn apply_content_margins(content: &gtk4::Box, window_width: i32) {
+    let margin = ((window_width.max(1) as f32) * 0.025).round() as i32;
+    content.set_margin_start(margin);
+    content.set_margin_end(margin);
+}
+
+const DEFAULT_ZOOM: usize = 3;
+const MAX_ZOOM: usize = 7;
+
+fn apply_zoom(content: &gtk4::Box, level: usize) {
+    for i in 0..=MAX_ZOOM {
+        content.remove_css_class(&format!("md-zoom-{i}"));
+    }
+    content.add_css_class(&format!("md-zoom-{level}"));
 }
 
 /// Показать разобранный README в уже открытом окне (блоки рисуются порциями).
@@ -292,17 +362,16 @@ fn link_label(markup: &str) -> gtk4::Label {
 }
 
 fn heading_widget(level: u8, runs: &[Inline]) -> gtk4::Widget {
-    let size = match level {
-        1 => "xx-large",
-        2 => "x-large",
-        3 => "large",
-        4 => "medium",
-        _ => "small",
+    let label = text_label(&inline_markup(runs));
+    let class = match level {
+        1 => "md-h1",
+        2 => "md-h2",
+        3 => "md-h3",
+        4 => "md-h4",
+        5 => "md-h5",
+        _ => "md-h6",
     };
-    let label = text_label(&format!(
-        "<span size=\"{size}\" weight=\"bold\">{}</span>",
-        inline_markup(runs)
-    ));
+    label.add_css_class(class);
     label.set_margin_top(if level <= 2 { 18 } else { 12 });
     label.set_margin_bottom(6);
     label.upcast()
@@ -474,14 +543,22 @@ fn table_widget(
         }
     }
 
+    // Широкая таблица прокручивается по горизонтали, а не сжимает колонки.
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+    scrolled.set_propagate_natural_height(true);
+    scrolled.set_hexpand(true);
+    scrolled.set_child(Some(&grid));
+
     let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     wrapper.set_margin_bottom(12);
-    wrapper.append(&grid);
+    wrapper.append(&scrolled);
     wrapper.upcast()
 }
 
 fn table_cell(runs: &[Inline], alignment: Option<&Alignment>, head: bool) -> gtk4::Label {
     let label = text_label(&inline_markup(runs));
+    label.set_wrap(false);
     label.set_hexpand(true);
     label.set_valign(gtk4::Align::Start);
     label.set_xalign(match alignment {
@@ -930,7 +1007,21 @@ fn install_css() {
 }
 
 const CSS: &str = r#"
-.md-content { padding: 18px 26px 44px; }
+.md-content { padding: 18px 0 44px; }
+.md-h1 { font-size: 2em; font-weight: 800; }
+.md-h2 { font-size: 1.5em; font-weight: 700; }
+.md-h3 { font-size: 1.25em; font-weight: 700; }
+.md-h4 { font-size: 1.05em; font-weight: 700; }
+.md-h5 { font-size: .95em; font-weight: 600; }
+.md-h6 { font-size: .9em; font-weight: 600; }
+.md-zoom-0 { font-size: 10px; }
+.md-zoom-1 { font-size: 12px; }
+.md-zoom-2 { font-size: 13px; }
+.md-zoom-3 { font-size: 15px; }
+.md-zoom-4 { font-size: 17px; }
+.md-zoom-5 { font-size: 20px; }
+.md-zoom-6 { font-size: 23px; }
+.md-zoom-7 { font-size: 27px; }
 .md-code {
   background-color: rgba(127, 127, 127, 0.12);
   border-radius: 6px;
