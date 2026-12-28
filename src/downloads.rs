@@ -1,6 +1,6 @@
 //! Менеджер загрузок: очередь, параллелизм, отмена, прогресс.
 
-use crate::cli::hf::HfClient;
+use crate::cli::hf::{DownloadOptions, HfClient};
 use crate::cli::runner::SpawnedProcess;
 use crate::log;
 use crate::storage;
@@ -37,6 +37,8 @@ pub struct DownloadTask {
     pub dest_subdir: String,
     /// Exact target directory captured when the task was enqueued.
     pub target_dir: PathBuf,
+    /// File filters/revision/flags passed to `hf download`.
+    pub options: DownloadOptions,
     pub status: TaskStatus,
     pub progress_line: Option<String>,
     pub progress_pct: Option<f64>,
@@ -52,6 +54,7 @@ impl DownloadTask {
             repo_id,
             dest_subdir,
             target_dir,
+            options: DownloadOptions::default(),
             status: TaskStatus::Queued,
             progress_line: None,
             progress_pct: None,
@@ -227,10 +230,20 @@ impl DownloadManager {
 
     /// Enqueue a download into a chosen relative subdirectory.
     pub fn add_with_dest(&mut self, repo_id: String, dest_subdir: String) -> Result<String, String> {
+        self.add_with_dest_opts(repo_id, dest_subdir, DownloadOptions::default())
+    }
+
+    /// Enqueue a download into a subdirectory with file filters/options.
+    pub fn add_with_dest_opts(
+        &mut self,
+        repo_id: String,
+        dest_subdir: String,
+        options: DownloadOptions,
+    ) -> Result<String, String> {
         let subdir = storage::normalize_subdir(&dest_subdir)?;
         let target = storage::model_path(&self.client.storage_root(), &repo_id, &subdir)?;
         storage::check_target_collision(&target, &repo_id)?;
-        self.enqueue_task(repo_id, subdir, target)
+        self.enqueue_task_opts(repo_id, subdir, target, options)
     }
 
     /// Enqueue into an explicit existing directory (used to resume legacy models).
@@ -240,8 +253,18 @@ impl DownloadManager {
         dest_subdir: String,
         target_dir: PathBuf,
     ) -> Result<String, String> {
+        self.add_at_path_opts(repo_id, dest_subdir, target_dir, DownloadOptions::default())
+    }
+
+    pub fn add_at_path_opts(
+        &mut self,
+        repo_id: String,
+        dest_subdir: String,
+        target_dir: PathBuf,
+        options: DownloadOptions,
+    ) -> Result<String, String> {
         let subdir = storage::normalize_subdir(&dest_subdir).unwrap_or_default();
-        self.enqueue_task(repo_id, subdir, target_dir)
+        self.enqueue_task_opts(repo_id, subdir, target_dir, options)
     }
 
     fn enqueue_task(
@@ -249,6 +272,16 @@ impl DownloadManager {
         repo_id: String,
         dest_subdir: String,
         target_dir: PathBuf,
+    ) -> Result<String, String> {
+        self.enqueue_task_opts(repo_id, dest_subdir, target_dir, DownloadOptions::default())
+    }
+
+    fn enqueue_task_opts(
+        &mut self,
+        repo_id: String,
+        dest_subdir: String,
+        target_dir: PathBuf,
+        options: DownloadOptions,
     ) -> Result<String, String> {
         if self.has_active(&repo_id) {
             return Err(format!("загрузка «{repo_id}» уже идёт или в очереди"));
@@ -258,10 +291,15 @@ impl DownloadManager {
         let id = new_id(&repo_id);
         log::op(
             "DOWNLOAD",
-            &format!("задача добавлена: {repo_id} -> {} (id={id})", target_dir.display()),
+            &format!(
+                "задача добавлена: {repo_id} -> {} (файлов: {}, id={id})",
+                target_dir.display(),
+                options.include.len()
+            ),
         );
-        self.queued
-            .push_back(DownloadTask::new(id.clone(), repo_id, dest_subdir, target_dir));
+        let mut task = DownloadTask::new(id.clone(), repo_id, dest_subdir, target_dir);
+        task.options = options;
+        self.queued.push_back(task);
         self.persist_history();
         Ok(id)
     }
@@ -612,7 +650,10 @@ impl DownloadManager {
                 self.history.push(task);
                 continue;
             }
-            match self.client.spawn_download_to(&task.repo_id, &task.target_dir) {
+            match self
+                .client
+                .spawn_download_with_options(&task.repo_id, &task.target_dir, &task.options)
+            {
                 Ok(child) => {
                     task.status = TaskStatus::Running;
                     task.started_at = Some(SystemTime::now());

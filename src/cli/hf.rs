@@ -55,6 +55,17 @@ impl From<RunnerError> for HfError {
     }
 }
 
+/// Options for `hf download`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadOptions {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub revision: Option<String>,
+    pub force_download: bool,
+    pub dry_run: bool,
+    pub max_workers: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct HfClient {
     hf_bin: PathBuf,
@@ -362,9 +373,47 @@ impl HfClient {
         repo_id: &str,
         target: &std::path::Path,
     ) -> Result<SpawnedProcess, HfError> {
+        self.spawn_download_with_options(repo_id, target, &DownloadOptions::default())
+    }
+
+    /// Run `hf download` with file filters/revision/flags.
+    pub fn spawn_download_with_options(
+        &self,
+        repo_id: &str,
+        target: &std::path::Path,
+        opts: &DownloadOptions,
+    ) -> Result<SpawnedProcess, HfError> {
         let mut cmd = self.cmd();
         cmd.arg("download").arg(repo_id);
         cmd.arg("--local-dir").arg(target);
+        if let Some(rev) = opts.revision.as_deref() {
+            if !rev.trim().is_empty() {
+                cmd.arg("--revision").arg(rev.trim());
+            }
+        }
+        for pat in &opts.include {
+            let p = pat.trim();
+            if !p.is_empty() {
+                cmd.arg("--include").arg(p);
+            }
+        }
+        for pat in &opts.exclude {
+            let p = pat.trim();
+            if !p.is_empty() {
+                cmd.arg("--exclude").arg(p);
+            }
+        }
+        if opts.force_download {
+            cmd.arg("--force-download");
+        }
+        if opts.dry_run {
+            cmd.arg("--dry-run");
+        }
+        if let Some(n) = opts.max_workers {
+            if n > 0 {
+                cmd.arg("--max-workers").arg(n.to_string());
+            }
+        }
         cmd.env("TQDM_POSITION", "-1");
         cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
         // The Xet backend restarts a file after an interruption; the HTTP
@@ -673,5 +722,48 @@ mod tests {
         let recorded = std::fs::read_to_string(&log).unwrap();
         assert!(recorded.contains("--recursive"), "{recorded}");
         assert!(recorded.contains("--revision rev1"), "{recorded}");
+    }
+
+    #[test]
+    fn download_options_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let target = tmp.path().join("target");
+        let opts = DownloadOptions {
+            include: vec!["*.json".into(), "README.md".into()],
+            exclude: vec!["*.bin".into()],
+            revision: Some("main".into()),
+            force_download: true,
+            dry_run: true,
+            max_workers: Some(4),
+        };
+        let mut child = client.spawn_download_with_options("org/m", &target, &opts).unwrap();
+        let mut tries = 0;
+        while child.try_wait().is_none() && tries < 200 {
+            std::thread::sleep(Duration::from_millis(10));
+            tries += 1;
+        }
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("--revision main"), "{recorded}");
+        assert!(recorded.contains("--include *.json"), "{recorded}");
+        assert!(recorded.contains("--include README.md"), "{recorded}");
+        assert!(recorded.contains("--exclude *.bin"), "{recorded}");
+        assert!(recorded.contains("--force-download"), "{recorded}");
+        assert!(recorded.contains("--dry-run"), "{recorded}");
+        assert!(recorded.contains("--max-workers 4"), "{recorded}");
     }
 }

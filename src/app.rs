@@ -16,14 +16,15 @@ use gtk4::{gio, glib, Stack};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::cli::hf::{HfClient, HfError};
+use crate::cli::hf::{DownloadOptions, HfClient, HfError};
+use crate::cli::models::SearchFilters;
 use crate::config::{self, Config, Secrets};
 use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent, PausedTask};
 use crate::storage::LocalModel;
 use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, readme_view, search_page, settings_page, sidebar, subdir_dialog, token_dialog};
+use crate::ui::{catalog_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, subdir_dialog, token_dialog};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -32,6 +33,10 @@ struct Ui {
     catalog: catalog_page::CatalogWidgets,
     downloads: downloads_page::DownloadsWidgets,
     settings: settings_page::SettingsWidgets,
+    repo: repo_page::RepoWidgets,
+    stack: Stack,
+    repo_current: Rc<std::cell::RefCell<String>>,
+    repo_return_page: Rc<std::cell::RefCell<String>>,
     status_labels: Rc<std::cell::RefCell<status_bar::Labels>>,
     /// Посеты поиска — не нужны, результаты рисуются сразу.
     /// Записи кэша (по последнему полученному списку).
@@ -121,11 +126,13 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (catalog_root, catalog_w) = catalog_page::build();
     let (downloads_root, downloads_w) = downloads_page::build();
     let (settings_root, settings_w) = settings_page::build();
+    let (repo_root, repo_w) = repo_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
     stack.add_named(&downloads_root, Some("downloads"));
     stack.add_named(&settings_root, Some("settings"));
+    stack.add_named(&repo_root, Some("repo"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -157,6 +164,10 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         catalog: catalog_w,
         downloads: downloads_w,
         settings: settings_w,
+        repo: repo_w,
+        stack: stack.clone(),
+        repo_current: Rc::new(std::cell::RefCell::new(String::new())),
+        repo_return_page: Rc::new(std::cell::RefCell::new(String::new())),
         status_labels: status_labels.clone(),
         catalog_entries: std::cell::RefCell::new(Vec::new()),
         catalog_subdirs: std::cell::RefCell::new(Vec::new()),
@@ -172,6 +183,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_catalog(&ui.clone(), &ctx.clone());
     wire_downloads(&ui.clone(), &ctx.clone());
     wire_settings(&ui.clone(), &ctx.clone());
+    wire_repo(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -231,6 +243,26 @@ fn wire_search(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std::cell:
     ui.borrow().search.entry.connect_activate(move |_| {
         do_search(&ctx_act, &ui_act, &stack_act);
     });
+
+    // Apply filters on Enter / sort change.
+    {
+        let ui_f = ui.clone();
+        let ctx_f = ctx.clone();
+        let stack_f = stack.clone();
+        ui.borrow().search.author.connect_activate(move |_| do_search(&ctx_f, &ui_f, &stack_f));
+        let ui_g = ui.clone();
+        let ctx_g = ctx.clone();
+        let stack_g = stack.clone();
+        ui.borrow().search.tags.connect_activate(move |_| do_search(&ctx_g, &ui_g, &stack_g));
+        let ui_n = ui.clone();
+        let ctx_n = ctx.clone();
+        let stack_n = stack.clone();
+        ui.borrow().search.num_params.connect_activate(move |_| do_search(&ctx_n, &ui_n, &stack_n));
+        let ui_s = ui.clone();
+        let ctx_s = ctx.clone();
+        let stack_s = stack.clone();
+        ui.borrow().search.sort.connect_changed(move |_| do_search(&ctx_s, &ui_s, &stack_s));
+    }
 
     // Дебаунс поиска при наборе: 300 мс после паузы.
     let ui_deb = ui.clone();
@@ -394,30 +426,145 @@ fn wire_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     });
 }
 
+/// Repository detail page handlers.
+fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // Back to the previous page.
+    let ui_b = ui.clone();
+    ui.borrow().repo.back_btn.connect_clicked(move |_| {
+        let (stack, page) = {
+            let w = ui_b.borrow();
+            let page = w.repo_return_page.borrow().clone();
+            (w.stack.clone(), page)
+        };
+        let page = if page.is_empty() || page == "repo" {
+            "search".to_string()
+        } else {
+            page
+        };
+        stack.set_visible_child_name(&page);
+    });
+
+    // Refresh repository details.
+    let ui_r = ui.clone();
+    let ctx_r = ctx.clone();
+    ui.borrow().repo.refresh_btn.connect_clicked(move |_| {
+        let current_rc = {
+            let w = ui_r.borrow();
+            w.repo_current.clone()
+        };
+        let repo = current_rc.borrow().clone();
+        if repo.is_empty() {
+            return;
+        }
+        {
+            let w = ui_r.borrow();
+            repo_page::show_loading(&w.repo, &repo);
+        }
+        load_repo_page(&ctx_r, &repo);
+    });
+
+    // Open README window.
+    let ui_m = ui.clone();
+    let ctx_m = ctx.clone();
+    ui.borrow().repo.readme_btn.connect_clicked(move |_| {
+        let (repo_rc, window) = {
+            let w = ui_m.borrow();
+            (w.repo_current.clone(), w.window.clone())
+        };
+        let repo = repo_rc.borrow().clone();
+        if !repo.is_empty() {
+            spawn_readme(ctx_m.clone(), &window, repo);
+        }
+    });
+
+    // Download checked files.
+    let ui_d = ui.clone();
+    let ctx_d = ctx.clone();
+    ui.borrow().repo.files_download_btn.connect_clicked(move |_| {
+        let (repo_rc, files, window, stack) = {
+            let w = ui_d.borrow();
+            (
+                w.repo_current.clone(),
+                repo_page::selected_files(&w.repo),
+                w.window.clone(),
+                w.stack.clone(),
+            )
+        };
+        let repo = repo_rc.borrow().clone();
+        if repo.is_empty() {
+            return;
+        }
+        if files.is_empty() {
+            show_info_dialog(
+                &window,
+                "Файлы не выбраны",
+                "Отметьте хотя бы один файл во вкладке «Файлы».",
+            );
+            return;
+        }
+        let opts = DownloadOptions {
+            include: files,
+            ..DownloadOptions::default()
+        };
+        start_download_flow(&ctx_d, &ui_d, &stack, &repo, opts);
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
 fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, stack: &Stack) {
-    let query = {
+    let (query, filters) = {
         let w = ui.borrow();
-        w.search.entry.text().trim().to_string()
+        let query = w.search.entry.text().trim().to_string();
+        let author = w.search.author.text().trim().to_string();
+        let tags: Vec<String> = w
+            .search
+            .tags
+            .text()
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let num_parameters = w.search.num_params.text().trim().to_string();
+        let sort_id = w
+            .search
+            .sort
+            .active_id()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "__default__".to_string());
+        let sort = if sort_id == "__default__" {
+            None
+        } else {
+            Some(sort_id)
+        };
+        let filters = SearchFilters {
+            query: query.clone(),
+            author,
+            tags,
+            num_parameters,
+            sort,
+            limit: 20,
+        };
+        (query, filters)
     };
-    if query.is_empty() {
+    if filters.query.is_empty()
+        && filters.author.is_empty()
+        && filters.tags.is_empty()
+        && filters.num_parameters.is_empty()
+        && filters.sort.is_none()
+    {
         return;
     }
-    log::op("SEARCH", &format!("запрос: {query}"));
-
-    // Сохранить последний запрос.
-    {
+    log::op("SEARCH", &format!("filters: {filters:?}"));
+    if !query.is_empty() {
         let mut cfg = ctx.borrow().state.config.clone();
-        cfg.last_search_query = Some(query.clone());
+        cfg.last_search_query = Some(query);
         ctx.borrow_mut().state.config = cfg.clone();
         let _ = cfg.save(&Config::config_path());
     }
 
     let token = ctx.borrow_mut().next_search_id();
-
-    // Отменить предыдущий поиск.
     if let Some(c) = ctx.borrow_mut().current_search_cancel.take() {
         c.store(true, Ordering::SeqCst);
     }
@@ -432,23 +579,31 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     }
 
     let evt_tx = ctx.borrow().evt_tx.clone();
-    let q = query.clone();
     let client = client_for(ctx);
     std::thread::spawn(move || {
-        let result = client.search_models_cancellable(&q, 20, cancel);
+        let result = client.search_models_filtered(&filters, Some(cancel));
         let _ = evt_tx.send(UiEvent::SearchDone(token, result.map_err(|e| e.to_string())));
     });
-
-    // ensure the search page is visible
     stack.set_visible_child_name("search");
 }
 
-/// Download button in search results / repo rows.
+/// Download button in search results / repo rows (default options).
 fn on_download_clicked(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
     ui: &Rc<std::cell::RefCell<Ui>>,
     stack: &Stack,
     repo_id: &str,
+) {
+    start_download_flow(ctx, ui, stack, repo_id, DownloadOptions::default());
+}
+
+/// Full download flow: active check, existing-model dialog, folder dialog.
+fn start_download_flow(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    stack: &Stack,
+    repo_id: &str,
+    options: DownloadOptions,
 ) {
     if ctx.borrow().download_manager.has_active(repo_id) {
         let window = ui.borrow().window.clone();
@@ -460,7 +615,7 @@ fn on_download_clicked(
         return;
     }
     if let Some(model) = find_local_model(ui, ctx, repo_id) {
-        show_existing_model_dialog(ctx, ui, stack, model);
+        show_existing_model_dialog(ctx, ui, stack, model, options);
         return;
     }
     let cfg = ctx.borrow().state.config.clone();
@@ -475,11 +630,18 @@ fn on_download_clicked(
         let stack_c = stack.clone();
         subdir_dialog::show(&window, &repo, &root, &initial, move |subdir| {
             remember_subdir(&ctx_c, &subdir);
-            enqueue_download(&ctx_c, &ui_c, &stack_c, &repo_cb, &subdir);
+            enqueue_download_opts(
+                &ctx_c,
+                &ui_c,
+                &stack_c,
+                &repo_cb,
+                &subdir,
+                options.clone(),
+            );
         });
     } else {
         let subdir = cfg.last_subdir.clone().unwrap_or_default();
-        enqueue_download(ctx, ui, stack, repo_id, &subdir);
+        enqueue_download_opts(ctx, ui, stack, repo_id, &subdir, options);
     }
 }
 
@@ -514,17 +676,18 @@ fn remember_subdir(ctx: &Rc<std::cell::RefCell<AppCtx>>, subdir: &str) {
     let _ = cfg.save(&Config::config_path());
 }
 
-fn enqueue_download(
+fn enqueue_download_opts(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
     ui: &Rc<std::cell::RefCell<Ui>>,
     stack: &Stack,
     repo_id: &str,
     subdir: &str,
+    options: DownloadOptions,
 ) {
     let result = ctx
         .borrow_mut()
         .download_manager
-        .add_with_dest(repo_id.to_string(), subdir.to_string());
+        .add_with_dest_opts(repo_id.to_string(), subdir.to_string(), options);
     match result {
         Ok(id) => {
             log::op(
@@ -556,6 +719,7 @@ fn show_existing_model_dialog(
     ui: &Rc<std::cell::RefCell<Ui>>,
     stack: &Stack,
     model: LocalModel,
+    options: DownloadOptions,
 ) {
     let window = ui.borrow().window.clone();
     let repo_id = model.repo_id.clone();
@@ -589,23 +753,26 @@ fn show_existing_model_dialog(
             let ctx_d = ctx_c.clone();
             let ui_d = ui_c.clone();
             let stack_d = stack_c.clone();
+            let opts = options.clone();
             subdir_dialog::show(&window_c, &repo_param, &root, &initial, move |subdir| {
                 remember_subdir(&ctx_d, &subdir);
-                enqueue_download(&ctx_d, &ui_d, &stack_d, &repo_cb, &subdir);
+                enqueue_download_opts(&ctx_d, &ui_d, &stack_d, &repo_cb, &subdir, opts.clone());
             });
         }
         Ok(2) => {
             let result = if model.legacy {
-                ctx_c.borrow_mut().download_manager.add_at_path(
+                ctx_c.borrow_mut().download_manager.add_at_path_opts(
                     repo_id.clone(),
                     String::new(),
                     model.path.clone(),
+                    options.clone(),
                 )
             } else {
-                ctx_c
-                    .borrow_mut()
-                    .download_manager
-                    .add_with_dest(repo_id.clone(), model.subdir.clone())
+                ctx_c.borrow_mut().download_manager.add_with_dest_opts(
+                    repo_id.clone(),
+                    model.subdir.clone(),
+                    options.clone(),
+                )
             };
             match result {
                 Ok(_) => {
@@ -619,6 +786,42 @@ fn show_existing_model_dialog(
             }
         }
         _ => {}
+    });
+}
+
+/// Open the repository detail page and load info/files in the background.
+fn open_repo_page(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str) {
+    let stack = { ui.borrow().stack.clone() };
+    let visible = stack
+        .visible_child_name()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    if visible != "repo" {
+        *ui.borrow().repo_return_page.borrow_mut() = visible;
+    }
+    *ui.borrow().repo_current.borrow_mut() = repo_id.to_string();
+    {
+        let w = ui.borrow();
+        repo_page::show_loading(&w.repo, repo_id);
+    }
+    stack.set_visible_child_name("repo");
+    load_repo_page(ctx, repo_id);
+}
+
+fn load_repo_page(ctx: &Rc<std::cell::RefCell<AppCtx>>, repo_id: &str) {
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(ctx);
+    let id = repo_id.to_string();
+    log::op("REPO", &format!("запрос: {id}"));
+    std::thread::spawn(move || {
+        let result = match client.model_info(&id) {
+            Ok(info) => match client.list_repo_files(&id, None) {
+                Ok(files) => Ok((info, files)),
+                Err(e) => Err(e.to_string()),
+            },
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = evt_tx.send(UiEvent::RepoLoaded(id, result));
     });
 }
 
@@ -665,6 +868,8 @@ fn handle_ui_event(
                     let ui_c = ui.clone();
                     let ctx_o = ctx.clone();
                     let window_o = ui.borrow().window.clone();
+                    let ctx_d = ctx.clone();
+                    let ui_d = ui.clone();
                     search_page::render_results(
                         &ui.borrow().search,
                         &status,
@@ -674,6 +879,9 @@ fn handle_ui_event(
                         },
                         move |repo_id| {
                             spawn_readme(ctx_o.clone(), &window_o, repo_id.to_string());
+                        },
+                        move |repo_id| {
+                            open_repo_page(&ctx_d, &ui_d, repo_id);
                         },
                     );
                 }
@@ -742,6 +950,32 @@ fn handle_ui_event(
                 readme_view::set_error(&repo_id, &e);
             }
         },
+        UiEvent::RepoLoaded(repo_id, result) => {
+            let current = {
+                let w = ui.borrow();
+                let r = w.repo_current.clone();
+                r
+            };
+            let current = current.borrow().clone();
+            if current != repo_id {
+                return;
+            }
+            match result {
+                Ok((info, files)) => {
+                    log::op(
+                        "REPO",
+                        &format!("загружен: {repo_id} ({} файлов)", files.len()),
+                    );
+                    let w = ui.borrow();
+                    repo_page::show_repo(&w.repo, &info, &files);
+                }
+                Err(e) => {
+                    log::op("REPO", &format!("ошибка: {repo_id} — {e}"));
+                    let w = ui.borrow();
+                    repo_page::set_error(&w.repo, &e);
+                }
+            }
+        }
         UiEvent::SearchStarted(_, _) => {}
         // События менеджера обрабатываются синхронно в tick — этот arm не используется.
         UiEvent::DownloadEvent(_) => {}
@@ -755,6 +989,7 @@ fn handle_auth_required(
     repo_id: &str,
     dest_subdir: &str,
     detail: &str,
+    options: DownloadOptions,
 ) {
     log::op("TOKEN", &format!("требуется токен: {repo_id}"));
     let has_token = ctx.borrow().state.hf_token.is_some();
@@ -764,10 +999,10 @@ fn handle_auth_required(
         if !c
             .failed_auth_tasks
             .iter()
-            .any(|(r, d)| r == repo_id && d == dest_subdir)
+            .any(|(r, d, _)| r == repo_id && d == dest_subdir)
         {
             c.failed_auth_tasks
-                .push((repo_id.to_string(), dest_subdir.to_string()));
+                .push((repo_id.to_string(), dest_subdir.to_string(), options));
         }
     }
     let window = ui.borrow().window.clone();
@@ -802,11 +1037,11 @@ fn apply_token(
         c.download_manager.set_token(Some(token.to_string()));
         std::mem::take(&mut c.failed_auth_tasks)
     };
-    for (repo_id, dest_subdir) in tasks {
+    for (repo_id, dest_subdir, options) in tasks {
         if let Err(e) = ctx
             .borrow_mut()
             .download_manager
-            .add_with_dest(repo_id.clone(), dest_subdir.clone())
+            .add_with_dest_opts(repo_id.clone(), dest_subdir.clone(), options)
         {
             log::op("DOWNLOAD", &format!("повтор после токена не удался: {repo_id} — {e}"));
         }
@@ -849,7 +1084,7 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
 
     // 2. Опросить загрузки.
     let mut downloads_changed = false;
-    let mut auth_events: Vec<(String, String, String, String)> = Vec::new();
+    let mut auth_events: Vec<(String, String, String, String, DownloadOptions)> = Vec::new();
     {
         let mut c = ctx.borrow_mut();
         let before = c.download_manager.history().len();
@@ -862,18 +1097,18 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
         }
         while let Ok(ev) = t_rx.try_recv() {
             if let ManagerEvent::AuthRequired(task_id, repo_id, detail) = ev {
-                let dest = c
+                let (dest, opts) = c
                     .download_manager
                     .find_task(&task_id)
-                    .map(|t| t.dest_subdir.clone())
-                    .unwrap_or_default();
-                auth_events.push((task_id, repo_id, detail, dest));
+                    .map(|t| (t.dest_subdir.clone(), t.options.clone()))
+                    .unwrap_or_else(|| (String::new(), DownloadOptions::default()));
+                auth_events.push((task_id, repo_id, detail, dest, opts));
             }
         }
     }
     // Show token dialog (or error if token is already set).
-    for (_task_id, repo_id, detail, dest) in auth_events {
-        handle_auth_required(ctx, ui, &repo_id, &dest, &detail);
+    for (_task_id, repo_id, detail, dest, opts) in auth_events {
+        handle_auth_required(ctx, ui, &repo_id, &dest, &detail, opts);
     }
 
     // 3. Статус-бар.
@@ -1005,12 +1240,17 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
     let window = w.window.clone();
     let window_o = window.clone();
     let ctx_o = ctx.clone();
+    let ctx_d = ctx.clone();
+    let ui_d = ui.clone();
     catalog_page::render_view(
         &w.catalog,
         &status,
         &folders,
         &models,
         on_folder,
+        move |id: &str| {
+            open_repo_page(&ctx_d, &ui_d, id);
+        },
         move |id: &str| {
             confirm_delete_cache(&ctx_c, &window, id);
         },
@@ -1102,7 +1342,7 @@ fn on_toggle_clicked(
     ui: &Rc<std::cell::RefCell<Ui>>,
     task_id: &str,
 ) {
-    let (status, repo, dest_subdir, target_dir) = {
+    let (status, repo, dest_subdir, target_dir, options) = {
         let c = ctx.borrow();
         match c.download_manager.find_task(task_id) {
             Some(t) => (
@@ -1110,8 +1350,15 @@ fn on_toggle_clicked(
                 t.repo_id.clone(),
                 t.dest_subdir.clone(),
                 t.target_dir.clone(),
+                t.options.clone(),
             ),
-            None => (None, String::new(), String::new(), PathBuf::new()),
+            None => (
+                None,
+                String::new(),
+                String::new(),
+                PathBuf::new(),
+                DownloadOptions::default(),
+            ),
         }
     };
     match status {
@@ -1129,14 +1376,17 @@ fn on_toggle_clicked(
             let removed = ctx.borrow_mut().download_manager.remove_task(task_id);
             if !repo.is_empty() {
                 let result = if target_dir.as_os_str().is_empty() {
-                    ctx.borrow_mut()
-                        .download_manager
-                        .add_with_dest(repo.clone(), dest_subdir.clone())
+                    ctx.borrow_mut().download_manager.add_with_dest_opts(
+                        repo.clone(),
+                        dest_subdir.clone(),
+                        options.clone(),
+                    )
                 } else {
-                    ctx.borrow_mut().download_manager.add_at_path(
+                    ctx.borrow_mut().download_manager.add_at_path_opts(
                         repo.clone(),
                         dest_subdir.clone(),
                         target_dir.clone(),
+                        options.clone(),
                     )
                 };
                 match result {

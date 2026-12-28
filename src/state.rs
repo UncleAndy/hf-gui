@@ -98,6 +98,11 @@ pub enum UiEvent {
     PartialFound(Vec<crate::downloads::PausedTask>),
     /// README модели загружен: (repo_id, markdown или текст ошибки).
     ReadmeLoaded(String, Result<String, String>),
+    /// Repository details loaded: (repo_id, (info, files) or error).
+    RepoLoaded(
+        String,
+        Result<(crate::cli::models::ModelInfo, Vec<crate::cli::models::RepoFile>), String>,
+    ),
 }
 
 /// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.
@@ -111,7 +116,7 @@ pub struct AppCtx {
     pub need_catalog_refresh: bool,
     /// Repositories that failed with auth errors: (repo_id, dest_subdir).
     /// They are re-queued after the token dialog succeeds.
-    pub failed_auth_tasks: Vec<(String, String)>,
+    pub failed_auth_tasks: Vec<(String, String, crate::cli::hf::DownloadOptions)>,
 }
 
 impl AppCtx {

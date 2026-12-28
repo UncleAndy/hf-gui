@@ -84,17 +84,20 @@ pub fn build() -> (Box, CatalogWidgets) {
 }
 
 /// Render folders first, then models at the current folder.
-/// `on_folder(path)` opens a subdirectory; `on_delete(id)` and `on_open(id)`.
-pub fn render_view<F, D, O>(
+/// `on_folder(path)` opens a subdirectory; `on_details(id)` opens repo details;
+/// `on_delete(id)` asks to delete; `on_open(id)` opens README.
+pub fn render_view<F, P, D, O>(
     widgets: &CatalogWidgets,
     status: &str,
     folders: &[CatalogFolder],
     models: &[LocalModel],
     on_folder: F,
+    on_details: P,
     on_delete: D,
     on_open: O,
 ) where
     F: Fn(&str) + Clone + 'static,
+    P: Fn(&str) + Clone + 'static,
     D: Fn(&str) + Clone + 'static,
     O: Fn(&str) + Clone + 'static,
 {
@@ -204,6 +207,14 @@ pub fn render_view<F, D, O>(
         let on_open_row = on_open.clone();
         let open_id = e.repo_id.clone();
         super::on_double_click(&texts, move || on_open_row(&open_id));
+
+        let details = Button::new();
+        details.set_label("Открыть");
+        details.set_valign(gtk4::Align::Center);
+        let on_details_btn = on_details.clone();
+        let details_id = e.repo_id.clone();
+        details.connect_clicked(move |_| on_details_btn(&details_id));
+        row.append(&details);
 
         let del = Button::new();
         del.set_label("Удалить");
