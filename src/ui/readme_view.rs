@@ -101,7 +101,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         tx,
         slots: Rc::new(RefCell::new(HashMap::new())),
         next_id: Rc::new(Cell::new(0)),
-        width: Rc::new(Cell::new(0)),
+        content: content.clone(),
     };
 
     let handle = Rc::new(ReadmeWindow {
@@ -128,17 +128,15 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
     });
 
     // При изменении ширины зоны текста пересчитываем размеры крупных картинок.
-    let width_for_notify = handle.ctx.width.clone();
     let slots_for_notify = handle.ctx.slots.clone();
-    handle.content.connect_notify_local(Some("width"), move |widget, _| {
-        let width = widget.width();
-        width_for_notify.set(width);
-        rescale_all(&slots_for_notify, width);
+    let content_for_notify = handle.content.clone();
+    handle.content.connect_notify_local(Some("width"), move |_, _| {
+        rescale_all(&slots_for_notify, content_for_notify.width());
     });
 
     // Подставляем скачанные картинки в GTK-потоке.
     let slots = handle.ctx.slots.clone();
-    let width_for_images = handle.ctx.width.clone();
+    let ctx_for_images = handle.ctx.clone();
     let window_weak = window.downgrade();
     gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
         if window_weak.upgrade().is_none() {
@@ -146,7 +144,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         }
         loop {
             match rx.try_recv() {
-                Ok(msg) => apply_image(msg, &slots, &width_for_images),
+                Ok(msg) => apply_image(msg, &slots, &ctx_for_images),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return gtk4::glib::ControlFlow::Break;
@@ -182,6 +180,13 @@ pub fn set_markdown(repo_id: &str, blocks: &[Block]) {
 
     // Первая порция — сразу, остальное — порциями по таймеру.
     render_chunk(&handle, 8);
+    // После раскладки уточняем ширину зоны текста (до неё width() == 0).
+    let weak_layout = Rc::downgrade(&handle);
+    gtk4::glib::timeout_add_local_once(Duration::from_millis(60), move || {
+        if let Some(handle) = weak_layout.upgrade() {
+            rescale_all(&handle.ctx.slots, handle.content.width());
+        }
+    });
     if handle.queue.borrow().is_empty() {
         return;
     }
@@ -555,11 +560,12 @@ fn image_only(runs: &[Inline]) -> Option<Vec<(&str, &str)>> {
     }
 }
 
+#[derive(Clone)]
 struct ImageCtx {
     tx: mpsc::Sender<ImageMsg>,
     slots: Rc<RefCell<HashMap<u64, ImageSlot>>>,
     next_id: Rc<Cell<u64>>,
-    width: Rc<Cell<i32>>,
+    content: gtk4::Box,
 }
 
 struct ImageSlot {
@@ -685,11 +691,7 @@ fn image_widget(
     widget
 }
 
-fn apply_image(
-    msg: ImageMsg,
-    slots: &RefCell<HashMap<u64, ImageSlot>>,
-    content_width: &Cell<i32>,
-) {
+fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>, ctx: &ImageCtx) {
     let slots = slots.borrow();
     let Some(slot) = slots.get(&msg.id) else {
         return;
@@ -698,7 +700,7 @@ fn apply_image(
         Ok(ImageData::Encoded(bytes)) => {
             let bytes = gtk4::glib::Bytes::from(&bytes[..]);
             match gtk4::gdk::Texture::from_bytes(&bytes) {
-                Ok(texture) => show_texture(slot, texture.upcast_ref(), content_width.get()),
+                Ok(texture) => show_texture(slot, texture.upcast_ref(), ctx),
                 Err(err) => {
                     crate::log::op(
                         "README",
@@ -721,7 +723,7 @@ fn apply_image(
                 &bytes,
                 stride,
             );
-            show_texture(slot, texture.upcast_ref(), content_width.get());
+            show_texture(slot, texture.upcast_ref(), ctx);
         }
         Err(err) => {
             crate::log::op("README", &format!("картинка не загружена {}: {err}", msg.url));
@@ -729,7 +731,7 @@ fn apply_image(
     }
 }
 
-fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture, content_width: i32) {
+fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture, ctx: &ImageCtx) {
     let width = texture.width().max(1) as f32;
     let height = texture.height().max(1) as f32;
     // Всё, что больше 100x100, занимает отдельную строку и тянется по
@@ -750,12 +752,18 @@ fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture, content_width: i
     } else {
         gtk4::Align::Start
     });
-    apply_image_size(slot, content_width);
+    apply_image_size(slot, ctx.content.width());
     slot.picture.set_paintable(Some(texture));
     if !large {
         place_small(slot);
     }
     slot.stack.set_visible_child_name("image");
+    // Раскладка может ещё поменять ширину зоны (скроллбар/переход) —
+    // уточняем размер чуть позже.
+    let ctx_after = ctx.clone();
+    gtk4::glib::timeout_add_local_once(Duration::from_millis(120), move || {
+        rescale_all(&ctx_after.slots, ctx_after.content.width());
+    });
     crate::log::op(
         "README",
         &format!(
