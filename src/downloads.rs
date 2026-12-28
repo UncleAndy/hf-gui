@@ -147,6 +147,9 @@ impl DownloadManager {
             let status = match s.status.as_str() {
                 "completed" => TaskStatus::Completed,
                 "cancelled" => TaskStatus::Cancelled,
+                "queued" | "running" => {
+                    TaskStatus::Failed("загрузка прервана (перезапуск приложения)".into())
+                }
                 _ => TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "ошибка".into())),
             };
             let mut task = DownloadTask::new(s.id, s.repo_id);
@@ -162,10 +165,14 @@ impl DownloadManager {
         let Some(path) = &self.history_file else {
             return;
         };
+        // Сохраняем всё: историю, а также активные/в очереди — при следующем
+        // запуске они превратятся в «прервано». Иначе строка загрузки
+        // пропадает после перезапуска.
         let saved: Vec<SavedTask> = self
             .history
             .iter()
-            .filter(|t| t.status.is_finished())
+            .chain(self.running.iter().map(|r| &r.task))
+            .chain(self.queued.iter())
             .map(SavedTask::from_task)
             .collect();
         if let Some(parent) = path.parent() {
@@ -186,6 +193,7 @@ impl DownloadManager {
         let id = new_id(&repo_id);
         log::op("DOWNLOAD", &format!("задача добавлена: {repo_id} (id={id})"));
         self.queued.push_back(DownloadTask::new(id.clone(), repo_id));
+        self.persist_history();
         id
     }
 
