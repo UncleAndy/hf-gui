@@ -36,8 +36,10 @@ struct Ui {
     /// Посеты поиска — не нужны, результаты рисуются сразу.
     /// Записи кэша (по последнему полученному списку).
     catalog_entries: std::cell::RefCell<Vec<LocalModel>>,
-    /// Guard for programmatic catalog subdir combo updates.
-    catalog_subdir_guard: Rc<Cell<bool>>,
+    /// All user subdirectories found by the last catalog scan.
+    catalog_subdirs: std::cell::RefCell<Vec<String>>,
+    /// Current folder in the catalog list ("" = storage root).
+    catalog_folder: Rc<std::cell::RefCell<String>>,
     /// Токен последнего дебаунс-поиска.
     search_debounce: Rc<Cell<u64>>,
     /// Флаг «программно меняем spin» (не сохранять в конфиг).
@@ -157,7 +159,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         settings: settings_w,
         status_labels: status_labels.clone(),
         catalog_entries: std::cell::RefCell::new(Vec::new()),
-        catalog_subdir_guard: Rc::new(Cell::new(false)),
+        catalog_subdirs: std::cell::RefCell::new(Vec::new()),
+        catalog_folder: Rc::new(std::cell::RefCell::new(String::new())),
         search_debounce: Rc::new(Cell::new(0)),
         spin_programmatic: Rc::new(Cell::new(false)),
         last_downloads_render: std::cell::RefCell::new(None),
@@ -263,15 +266,27 @@ fn wire_catalog(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         render_catalog_filtered(&ui_f, &ctx_f);
     });
 
-    // Subdirectory filter.
-    let ui_sub = ui.clone();
-    let ctx_sub = ctx.clone();
-    let guard_sub = ui.borrow().catalog_subdir_guard.clone();
-    ui.borrow().catalog.subdir_combo.connect_changed(move |_| {
-        if guard_sub.get() {
+    // Go up one folder in the catalog.
+    let ui_back = ui.clone();
+    let ctx_back = ctx.clone();
+    ui.borrow().catalog.back_btn.connect_clicked(move |_| {
+        let folder_rc = {
+            let w = ui_back.borrow();
+            w.catalog_folder.clone()
+        };
+        let current = folder_rc.borrow().clone();
+        if current.is_empty() {
             return;
         }
-        render_catalog_filtered(&ui_sub, &ctx_sub);
+        let parent = current
+            .rsplit_once('/')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        {
+            let w = ui_back.borrow();
+            *w.catalog_folder.borrow_mut() = parent;
+        }
+        render_catalog_filtered(&ui_back, &ctx_back);
     });
 
     // Manual refresh button.
@@ -674,29 +689,25 @@ fn handle_ui_event(
         }
         UiEvent::CacheListDone(result) => {
             match &result {
-                Ok(entries) => {
-                    log::op("CATALOG", &format!("{} записей", entries.len()));
-                    *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
-                    let mut subdirs: Vec<String> = entries
-                        .iter()
-                        .filter(|m| !m.legacy && !m.subdir.is_empty())
-                        .map(|m| m.subdir.clone())
-                        .collect();
-                    subdirs.sort();
-                    subdirs.dedup();
-                    let current = ui
-                        .borrow()
-                        .catalog
-                        .subdir_combo
-                        .active_id()
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| catalog_page::ALL_SUBDIRS.to_string());
-                    {
+                Ok(scan) => {
+                    log::op(
+                        "CATALOG",
+                        &format!(
+                            "{} моделей, {} подкаталогов",
+                            scan.models.len(),
+                            scan.subdirs.len()
+                        ),
+                    );
+                    *ui.borrow_mut().catalog_entries.borrow_mut() = scan.models.clone();
+                    *ui.borrow_mut().catalog_subdirs.borrow_mut() = scan.subdirs.clone();
+                    let folder_rc = {
                         let w = ui.borrow();
-                        let guard = w.catalog_subdir_guard.clone();
-                        guard.set(true);
-                        catalog_page::update_subdirs(&w.catalog, &subdirs, &current);
-                        guard.set(false);
+                        w.catalog_folder.clone()
+                    };
+                    let current = folder_rc.borrow().clone();
+                    if !current.is_empty() && !scan.subdirs.iter().any(|d| d == &current) {
+                        let w = ui.borrow();
+                        w.catalog_folder.borrow_mut().clear();
                     }
                     render_catalog_filtered(ui, ctx);
                     spawn_partial_scan(ctx.clone());
@@ -896,47 +907,110 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
     }
 }
 
-/// Re-render the catalog list honoring the text and subdirectory filters.
+/// Re-render the catalog view: subfolders first, then models of the current folder.
 fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let w = ui.borrow();
     let filter = w.catalog.filter.text().to_lowercase();
-    let selected = w
-        .catalog
-        .subdir_combo
-        .active_id()
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| catalog_page::ALL_SUBDIRS.to_string());
-    let all = w.catalog_entries.borrow();
-    let filtered: Vec<LocalModel> = all
+    let current = w.catalog_folder.borrow().clone();
+    let subdirs = w.catalog_subdirs.borrow().clone();
+    let all = w.catalog_entries.borrow().clone();
+
+    let prefix = if current.is_empty() {
+        String::new()
+    } else {
+        format!("{current}/")
+    };
+    let mut folders: Vec<catalog_page::CatalogFolder> = Vec::new();
+    for dir in &subdirs {
+        let rest = if current.is_empty() {
+            dir.as_str()
+        } else {
+            match dir.strip_prefix(&prefix) {
+                Some(r) if !r.is_empty() => r,
+                _ => continue,
+            }
+        };
+        if rest.contains('/') {
+            continue;
+        }
+        if !filter.is_empty() && !rest.to_lowercase().contains(&filter) {
+            continue;
+        }
+        let path = if current.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{current}/{rest}")
+        };
+        let model_count = all
+            .iter()
+            .filter(|m| m.subdir == path || m.subdir.starts_with(&format!("{path}/")))
+            .count();
+        let folder_count = subdirs
+            .iter()
+            .filter(|d| {
+                d.strip_prefix(&format!("{path}/"))
+                    .map(|r| !r.is_empty() && !r.contains('/'))
+                    .unwrap_or(false)
+            })
+            .count();
+        folders.push(catalog_page::CatalogFolder {
+            name: rest.to_string(),
+            path,
+            model_count,
+            folder_count,
+        });
+    }
+    folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let models: Vec<LocalModel> = all
         .iter()
-        .filter(|e| filter.is_empty() || e.repo_id.to_lowercase().contains(&filter))
-        .filter(|e| match selected.as_str() {
-            catalog_page::ALL_SUBDIRS => true,
-            catalog_page::ROOT_SUBDIR => e.subdir.is_empty(),
-            sel => e.subdir == sel || e.subdir.starts_with(&format!("{sel}/")),
-        })
+        .filter(|m| m.subdir == current)
+        .filter(|m| filter.is_empty() || m.repo_id.to_lowercase().contains(&filter))
         .cloned()
         .collect();
+
     let total = all.len();
-    let status = if total == 0 {
+    let status = if total == 0 && folders.is_empty() && models.is_empty() {
         "Каталог пуст".to_string()
+    } else if folders.is_empty() && models.is_empty() {
+        if filter.is_empty() {
+            "В этой папке пусто".to_string()
+        } else {
+            "Ничего не найдено".to_string()
+        }
     } else {
-        format!("В каталоге: {} (показано: {})", total, filtered.len())
+        format!(
+            "Папок: {} • моделей: {} (всего локально: {})",
+            folders.len(),
+            models.len(),
+            total
+        )
     };
-    let breadcrumb = match selected.as_str() {
-        catalog_page::ALL_SUBDIRS => "Каталог: все подкаталоги".to_string(),
-        catalog_page::ROOT_SUBDIR => "Каталог: корень".to_string(),
-        sel => format!("Каталог: {}", sel.replace('/', " / ")),
+    let breadcrumb = if current.is_empty() {
+        "Каталог".to_string()
+    } else {
+        format!("Каталог / {}", current.replace('/', " / "))
     };
     w.catalog.breadcrumb.set_text(&breadcrumb);
+    w.catalog.back_btn.set_sensitive(!current.is_empty());
+
+    let ctx_folder = ctx.clone();
+    let ui_folder = ui.clone();
+    let on_folder = move |path: &str| {
+        *ui_folder.borrow().catalog_folder.borrow_mut() = path.to_string();
+        render_catalog_filtered(&ui_folder, &ctx_folder);
+    };
+
     let ctx_c = ctx.clone();
     let window = w.window.clone();
     let window_o = window.clone();
     let ctx_o = ctx.clone();
-    catalog_page::render_entries(
+    catalog_page::render_view(
         &w.catalog,
         &status,
-        &filtered,
+        &folders,
+        &models,
+        on_folder,
         move |id: &str| {
             confirm_delete_cache(&ctx_c, &window, id);
         },
@@ -1237,7 +1311,7 @@ fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     log::op("CATALOG", "запрошен");
     std::thread::spawn(move || {
         let root = client.storage_root();
-        let result = crate::storage::scan(&root).map_err(|e| e.to_string());
+        let result = crate::storage::scan_catalog(&root).map_err(|e| e.to_string());
         let _ = evt_tx.send(UiEvent::CacheListDone(result));
     });
 }

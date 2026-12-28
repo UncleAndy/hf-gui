@@ -478,10 +478,17 @@ fn incomplete_stats(model_dir: &Path) -> (u64, usize) {
     (inc_bytes, inc_count)
 }
 
-/// Scan storage recursively. Returns models sorted by repo id.
-pub fn scan(root: &Path) -> std::io::Result<Vec<LocalModel>> {
+/// Result of a local catalog scan: models plus all user subdirectories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogScan {
+    pub models: Vec<LocalModel>,
+    pub subdirs: Vec<String>,
+}
+
+/// Scan storage recursively once, returning both models and subdirectories.
+pub fn scan_catalog(root: &Path) -> std::io::Result<CatalogScan> {
     if !root.exists() {
-        return Ok(Vec::new());
+        return Ok(CatalogScan::default());
     }
     if !root.is_dir() {
         return Err(std::io::Error::new(
@@ -493,7 +500,7 @@ pub fn scan(root: &Path) -> std::io::Result<Vec<LocalModel>> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let (dirs, _) = discover_models(root);
+    let (dirs, mut subdirs) = discover_models(root);
     let mut entries = Vec::new();
     for d in dirs {
         let mut size: u64 = 0;
@@ -517,7 +524,17 @@ pub fn scan(root: &Path) -> std::io::Result<Vec<LocalModel>> {
         });
     }
     entries.sort_by(|a, b| a.repo_id.cmp(&b.repo_id).then_with(|| a.path.cmp(&b.path)));
-    Ok(entries)
+    subdirs.sort();
+    subdirs.dedup();
+    Ok(CatalogScan {
+        models: entries,
+        subdirs,
+    })
+}
+
+/// Scan storage recursively. Returns models sorted by repo id.
+pub fn scan(root: &Path) -> std::io::Result<Vec<LocalModel>> {
+    Ok(scan_catalog(root)?.models)
 }
 
 /// Find a model by repo id (first match).

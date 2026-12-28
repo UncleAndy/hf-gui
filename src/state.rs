@@ -90,7 +90,7 @@ pub enum UiEvent {
     AuthChanged(AuthState),
     SearchStarted(u64, String),
     SearchDone(u64, Result<Vec<crate::cli::models::ModelInfo>, String>),
-    CacheListDone(Result<Vec<crate::storage::LocalModel>, String>),
+    CacheListDone(Result<crate::storage::CatalogScan, String>),
     DownloadEvent(crate::downloads::ManagerEvent),
     /// Принудительный перезапуск списка кэша (например, после удаления модели).
     CacheRerender,

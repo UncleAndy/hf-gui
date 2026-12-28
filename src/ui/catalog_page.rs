@@ -1,19 +1,23 @@
-//! Catalog page: locally stored models, subdirectory filter and actions.
+//! Catalog page: folder navigation and locally stored models.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, ListBox, Orientation};
+use gtk4::{Box, Button, Entry, Label, ListBox, Orientation};
 
 use crate::storage::LocalModel;
 
-/// Combo id for "all subdirectories".
-pub const ALL_SUBDIRS: &str = "__all_subdirs__";
-/// Combo id for models stored directly in the storage root.
-pub const ROOT_SUBDIR: &str = "__root_subdir__";
+/// Subdirectory row shown in the catalog list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogFolder {
+    pub name: String,
+    pub path: String,
+    pub model_count: usize,
+    pub folder_count: usize,
+}
 
 /// Widgets of the catalog page.
 pub struct CatalogWidgets {
     pub filter: Entry,
-    pub subdir_combo: ComboBoxText,
+    pub back_btn: Button,
     pub breadcrumb: Label,
     pub list: ListBox,
     pub status: Label,
@@ -33,25 +37,24 @@ pub fn build() -> (Box, CatalogWidgets) {
     filter.set_placeholder_text(Some("Фильтр по имени…"));
     filter.set_hexpand(true);
     row.append(&filter);
-
-    let subdir_combo = ComboBoxText::new();
-    subdir_combo.set_size_request(220, -1);
-    subdir_combo.append(Some(ALL_SUBDIRS), "Все подкаталоги");
-    subdir_combo.append(Some(ROOT_SUBDIR), "Корень");
-    subdir_combo.set_active_id(Some(ALL_SUBDIRS));
-    row.append(&subdir_combo);
-
     let refresh_btn = Button::new();
     refresh_btn.set_label("Обновить");
     refresh_btn.add_css_class("suggested-action");
     row.append(&refresh_btn);
     root.append(&row);
 
-    let breadcrumb = Label::new(Some("Каталог: все подкаталоги"));
+    let nav_row = Box::new(Orientation::Horizontal, 8);
+    let back_btn = Button::new();
+    back_btn.set_label("Назад");
+    back_btn.set_sensitive(false);
+    nav_row.append(&back_btn);
+    let breadcrumb = Label::new(Some("Каталог"));
     breadcrumb.set_halign(gtk4::Align::Start);
+    breadcrumb.set_hexpand(true);
     breadcrumb.add_css_class("hf-gui-row-meta");
     breadcrumb.set_wrap(true);
-    root.append(&breadcrumb);
+    nav_row.append(&breadcrumb);
+    root.append(&nav_row);
 
     let status = Label::new(Some(""));
     status.set_halign(gtk4::Align::Start);
@@ -71,7 +74,7 @@ pub fn build() -> (Box, CatalogWidgets) {
         root,
         CatalogWidgets {
             filter,
-            subdir_combo,
+            back_btn,
             breadcrumb,
             list,
             status,
@@ -80,41 +83,78 @@ pub fn build() -> (Box, CatalogWidgets) {
     )
 }
 
-/// Rebuild the subdirectory dropdown while preserving the selected id.
-pub fn update_subdirs(widgets: &CatalogWidgets, subdirs: &[String], selected: &str) {
-    widgets.subdir_combo.remove_all();
-    widgets
-        .subdir_combo
-        .append(Some(ALL_SUBDIRS), "Все подкаталоги");
-    widgets.subdir_combo.append(Some(ROOT_SUBDIR), "Корень");
-    for dir in subdirs {
-        widgets.subdir_combo.append(Some(dir.as_str()), dir.as_str());
-    }
-    let keep = if selected == ALL_SUBDIRS
-        || selected == ROOT_SUBDIR
-        || subdirs.iter().any(|d| d == selected)
-    {
-        selected
-    } else {
-        ALL_SUBDIRS
-    };
-    widgets.subdir_combo.set_active_id(Some(keep));
-}
-
-/// Render catalog entries. `on_delete(id)` and `on_open(id)`.
-pub fn render_entries<F, O>(
+/// Render folders first, then models at the current folder.
+/// `on_folder(path)` opens a subdirectory; `on_delete(id)` and `on_open(id)`.
+pub fn render_view<F, D, O>(
     widgets: &CatalogWidgets,
     status: &str,
-    entries: &[LocalModel],
-    on_delete: F,
+    folders: &[CatalogFolder],
+    models: &[LocalModel],
+    on_folder: F,
+    on_delete: D,
     on_open: O,
 ) where
     F: Fn(&str) + Clone + 'static,
+    D: Fn(&str) + Clone + 'static,
     O: Fn(&str) + Clone + 'static,
 {
     clear_list(widgets);
     widgets.status.set_text(status);
-    for e in entries {
+
+    for folder in folders {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        row.add_css_class("hf-gui-row");
+        row.set_margin_top(4);
+        row.set_margin_bottom(4);
+        row.set_margin_start(8);
+        row.set_margin_end(8);
+
+        let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        texts.set_hexpand(true);
+        let title = Label::new(Some(&format!("📁 {}", folder.name)));
+        title.set_halign(gtk4::Align::Start);
+        title.add_css_class("hf-gui-row-title");
+        title.set_wrap(true);
+        texts.append(&title);
+
+        let mut meta = "папка".to_string();
+        meta.push_str(&format!(
+            " • моделей: {} • вложенных папок: {}",
+            folder.model_count, folder.folder_count
+        ));
+        let meta_label = Label::new(Some(&meta));
+        meta_label.set_halign(gtk4::Align::Start);
+        meta_label.add_css_class("hf-gui-row-meta");
+        meta_label.set_wrap(true);
+        texts.append(&meta_label);
+        row.append(&texts);
+
+        // Single click on the row opens the folder.
+        {
+            let cb = on_folder.clone();
+            let path = folder.path.clone();
+            let gesture = gtk4::GestureClick::new();
+            gesture.set_button(1);
+            gesture.connect_pressed(move |_, n_press, _, _| {
+                if n_press >= 1 {
+                    cb(&path);
+                }
+            });
+            texts.add_controller(gesture);
+        }
+
+        let open_btn = Button::new();
+        open_btn.set_label("Открыть");
+        open_btn.set_valign(gtk4::Align::Center);
+        let cb = on_folder.clone();
+        let path = folder.path.clone();
+        open_btn.connect_clicked(move |_| cb(&path));
+        row.append(&open_btn);
+
+        widgets.list.append(&row);
+    }
+
+    for e in models {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         row.add_css_class("hf-gui-row");
         row.set_margin_top(4);
