@@ -310,6 +310,28 @@ fn wire_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
         fill_settings(&ui_rs, &ctx_rs);
         spawn_catalog_refresh(ctx_rs.clone());
     });
+
+    // Кнопка «Сохранить» токен HF_TOKEN из настроек.
+    let ui_t = ui.clone();
+    let ctx_t = ctx.clone();
+    ui.borrow().settings.token_save_btn.connect_clicked(move |_| {
+        let token = ui_t.borrow().settings.token_entry.text().trim().to_string();
+        if token.is_empty() {
+            ui_t.borrow().settings.token_info.set_text("Введите токен (hf_…)");
+            return;
+        }
+        apply_token(&ctx_t, &ui_t, &token);
+        let w = ui_t.borrow();
+        w.settings.token_entry.set_text("");
+        settings_page::update_token(&w.settings, true, None);
+    });
+
+    // Кнопка «Очистить» — удалить сохранённый токен.
+    let ui_c = ui.clone();
+    let ctx_c = ctx.clone();
+    ui.borrow().settings.token_clear_btn.connect_clicked(move |_| {
+        clear_token(&ctx_c, &ui_c);
+    });
 }
 
 // ---------- helpers ----------
@@ -501,6 +523,26 @@ fn apply_token(
         ctx.borrow_mut().download_manager.add(repo_id);
     }
     ui.borrow_mut().downloads_dirty = true;
+    settings_page::update_token(&ui.borrow().settings, true, None);
+    status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
+    spawn_hf_detection(ctx.clone());
+}
+
+/// Очистить сохранённый токен и перестать передавать HF_TOKEN в hf.
+fn clear_token(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>) {
+    log::op("TOKEN", "токен очищен");
+    let _ = Secrets::save_hf_token(&Secrets::secrets_path(), None);
+    {
+        let mut c = ctx.borrow_mut();
+        c.state.hf_token = None;
+        c.download_manager.set_token(None);
+        c.failed_auth_repos.clear();
+    }
+    {
+        let w = ui.borrow();
+        w.settings.token_entry.set_text("");
+        settings_page::update_token(&w.settings, false, Some("Токен удалён"));
+    }
     status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
     spawn_hf_detection(ctx.clone());
 }
@@ -773,4 +815,6 @@ fn fill_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     guard.set(true);
     w.settings.concurrency_spin.set_value(cfg.default_concurrent_downloads as f64);
     guard.set(false);
+    let has_token = ctx.borrow().state.hf_token.is_some();
+    settings_page::update_token(&w.settings, has_token, None);
 }

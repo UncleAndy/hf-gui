@@ -41,6 +41,21 @@ impl std::fmt::Display for RunnerError {
 
 impl std::error::Error for RunnerError {}
 
+/// Запуск с единичным повтором при ETXTBSY: в тестах скрипт-«hf» пишется и
+/// сразу запускается — ядро может временно вернуть "Text file busy".
+fn spawn_retry(cmd: &mut Command) -> std::io::Result<Child> {
+    for attempt in 0..20 {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 19 => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// Запустить команду и дождаться её завершения (с таймаутом).
 ///
 /// Все аргументы передаются через `arg`/`args`, никакого `shell=True`.
@@ -48,7 +63,7 @@ impl std::error::Error for RunnerError {}
 pub fn capture(mut cmd: Command, timeout: Duration) -> Result<CapturedOutput, RunnerError> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(RunnerError::Spawn)?;
+    let mut child = spawn_retry(&mut cmd).map_err(RunnerError::Spawn)?;
 
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -106,7 +121,7 @@ pub struct SpawnedProcess {
 impl SpawnedProcess {
     pub fn new(mut cmd: Command) -> Result<Self, RunnerError> {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(RunnerError::Spawn)?;
+        let mut child = spawn_retry(&mut cmd).map_err(RunnerError::Spawn)?;
         let stderr = child.stderr.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -266,7 +281,7 @@ pub fn capture_cancellable(
     use std::sync::atomic::Ordering;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(RunnerError::Spawn)?;
+    let mut child = spawn_retry(&mut cmd).map_err(RunnerError::Spawn)?;
 
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
