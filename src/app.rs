@@ -458,17 +458,6 @@ fn handle_ui_event(
 fn handle_auth_required(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str, detail: &str) {
     log::op("TOKEN", &format!("требуется токен: {repo_id}"));
     let has_token = ctx.borrow().state.hf_token.is_some();
-    if has_token {
-        // Токен уже есть, но hf отказал — показать реальную ошибку.
-        let window = ui.borrow().window.clone();
-        let dialog = gtk4::AlertDialog::builder()
-            .message("Доступ отклонён")
-            .detail(detail.to_string())
-            .buttons(["ОК"])
-            .build();
-        dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, |_| {});
-        return;
-    }
     // Добавить репозиторий в список ожидающих повторной попытки после сохранения токена.
     {
         let mut c = ctx.borrow_mut();
@@ -477,9 +466,15 @@ fn handle_auth_required(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell:
         }
     }
     let window = ui.borrow().window.clone();
-    let body = format!(
-        "Загрузка «{repo_id}» требует токен доступа к Hugging Face Hub.\n\nВведите токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
-    );
+    let body = if has_token {
+        format!(
+            "Загрузка «{repo_id}»: сохранённый токен не дал доступа к репозиторию.\n\nВведите новый токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
+        )
+    } else {
+        format!(
+            "Загрузка «{repo_id}» требует токен доступа к Hugging Face Hub.\n\nВведите токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
+        )
+    };
     let ctx_c = ctx.clone();
     let ui_c = ui.clone();
     token_dialog::show(&window, "Требуется токен Hugging Face", &body, move |token| {

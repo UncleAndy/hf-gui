@@ -70,11 +70,21 @@ pub fn looks_auth_required(stderr: &str) -> bool {
         "access denied",
         "requires approval",
         "unauthorized",
+        "forbidden",
         "401",
         "403",
         "invalid token",
         "invalid access token",
         "missing token",
+        // Реальные сообщения `hf` (CLI 1.16):
+        //   "Model 'org/repo' not found. If the repo is private, make sure
+        //    you are authenticated and your token has the required permissions."
+        //   "Not logged in. Run 'hf auth login' first."
+        "if the repo is private",
+        "make sure you are authenticated",
+        "token has the required permissions",
+        "hf auth login",
+        "not logged in",
     ];
     patterns.iter().any(|p| text.contains(p))
 }
@@ -476,6 +486,21 @@ mod tests {
         assert!(looks_auth_required("requires approval for gated repo"));
         assert!(!looks_auth_required("downloading model... 42.5%"));
         assert!(!looks_auth_required(""));
+    }
+
+    #[test]
+    fn looks_auth_required_matches_real_hf_cli_messages() {
+        // Реальный вывод hf 1.16 при закрытом/приватном репозитории без токена.
+        assert!(looks_auth_required(
+            "Hint: A new version of huggingface_hub (2.8.0) is available! You are using version 1.16.0.\nError: Model 'org/priv' not found. If the repo is private, make sure you are authenticated and your token has the required permissions.\n"
+        ));
+        assert!(looks_auth_required("Error: Access denied. This repository requires approval."));
+        assert!(looks_auth_required("Error: Not logged in. Run 'hf auth login' first."));
+        // Предупреждение о лимитах без ошибки попадает в stderr успешной загрузки —
+        // одно оно не должно считаться требованием авторизации.
+        assert!(!looks_auth_required(
+            "Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.\n"
+        ));
     }
 
     #[test]
