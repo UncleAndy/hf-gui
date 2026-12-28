@@ -3,9 +3,12 @@
 use crate::cli::hf::HfClient;
 use crate::cli::runner::SpawnedProcess;
 use crate::log;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -103,6 +106,8 @@ pub struct DownloadManager {
     queued: VecDeque<DownloadTask>,
     running: Vec<RunningTask>,
     max_concurrent: usize,
+    /// Файл сохранения истории загрузок (если задан).
+    history_file: Option<PathBuf>,
 }
 
 fn new_id(repo_id: &str) -> String {
@@ -121,6 +126,53 @@ impl DownloadManager {
             queued: VecDeque::new(),
             running: Vec::new(),
             max_concurrent: max_concurrent.max(1) as usize,
+            history_file: None,
+        }
+    }
+
+    /// Подключить файл истории: загрузить прошлые записи и сохранять изменения.
+    pub fn attach_history_file(&mut self, path: PathBuf) {
+        self.load_history(&path);
+        self.history_file = Some(path);
+    }
+
+    fn load_history(&mut self, path: &Path) {
+        let Ok(data) = fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(saved) = serde_json::from_str::<Vec<SavedTask>>(&data) else {
+            return;
+        };
+        for s in saved {
+            let status = match s.status.as_str() {
+                "completed" => TaskStatus::Completed,
+                "cancelled" => TaskStatus::Cancelled,
+                _ => TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "ошибка".into())),
+            };
+            let mut task = DownloadTask::new(s.id, s.repo_id);
+            task.status = status;
+            task.error = s.error;
+            task.started_at = s.started_at.map(|t| UNIX_EPOCH + Duration::from_secs(t));
+            task.finished_at = s.finished_at.map(|t| UNIX_EPOCH + Duration::from_secs(t));
+            self.history.push(task);
+        }
+    }
+
+    fn persist_history(&self) {
+        let Some(path) = &self.history_file else {
+            return;
+        };
+        let saved: Vec<SavedTask> = self
+            .history
+            .iter()
+            .filter(|t| t.status.is_finished())
+            .map(SavedTask::from_task)
+            .collect();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&saved) {
+            let _ = fs::write(path, json);
         }
     }
 
@@ -170,6 +222,7 @@ impl DownloadManager {
             task.finished_at = Some(SystemTime::now());
             log::op("DOWNLOAD", &format!("задача отменена (очередь): {task_id}"));
             self.history.push(task);
+            self.persist_history();
             return true;
         }
         // пришла быть отменена из running
@@ -180,6 +233,7 @@ impl DownloadManager {
             rt.task.finished_at = Some(SystemTime::now());
             log::op("DOWNLOAD", &format!("задача отменена (running): {task_id}"));
             self.history.push(rt.task);
+            self.persist_history();
             return true;
         }
         false
@@ -200,16 +254,22 @@ impl DownloadManager {
     /// Очистить завершённые задачи из истории.
     pub fn clear_finished(&mut self) {
         self.history.retain(|t| !t.status.is_finished());
+        self.persist_history();
     }
 
     /// Обновить: прочитать stderr, обновить завершённые, стартовать новые.
     pub fn poll(&mut self, events: Option<&mpsc::Sender<ManagerEvent>>) {
         // 1. stderr сводок
         for rt in self.running.iter_mut() {
-            while let Ok(line) = rt.child.stderr_rx.try_recv() {
-                let pct = parse_tqdm_line(&line);
+            while let Ok(raw_line) = rt.child.stderr_rx.try_recv() {
+                let line = clean_progress_line(&raw_line);
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(pct) = parse_tqdm_line(&line) {
+                    rt.task.progress_pct = Some(pct);
+                }
                 rt.task.progress_line = Some(line.clone());
-                rt.task.progress_pct = pct;
                 rt.stderr_lines.push(line.clone());
                 if rt.stderr_lines.len() > 10 {
                     rt.stderr_lines.remove(0);
@@ -300,6 +360,7 @@ impl DownloadManager {
                 _ => {}
             }
             self.history.push(rt.task);
+            self.persist_history();
             // НЕ увеличиваем i — после remove следующий элемент сдвинулся влево
         }
 
@@ -324,6 +385,85 @@ impl DownloadManager {
                     self.history.push(task);
                 }
             }
+        }
+    }
+}
+
+/// Очистить строку прогресса tqdm: оставить последнее обновление
+/// (до `\r`), убрать ANSI escape-последовательности, обрезать пробелы.
+pub fn clean_progress_line(line: &str) -> String {
+    // tqdm пишет несколько обновлений в одной строке через \r — берём последнее
+    // непустое после очистки.
+    for seg in line.rsplit('\r') {
+        let cleaned = strip_ansi(seg);
+        let cleaned = cleaned.trim();
+        if !cleaned.is_empty() {
+            return cleaned.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Убрать ANSI CSI-последовательности (ESC [ ... финальный байт @..~).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if c == '\r' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Сохраняемая запись истории загрузок (JSON).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedTask {
+    id: String,
+    repo_id: String,
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    started_at: Option<u64>,
+    #[serde(default)]
+    finished_at: Option<u64>,
+}
+
+impl SavedTask {
+    fn from_task(t: &DownloadTask) -> Self {
+        let status = match &t.status {
+            TaskStatus::Completed => "completed",
+            TaskStatus::Failed(_) => "failed",
+            TaskStatus::Cancelled => "cancelled",
+            TaskStatus::Queued => "queued",
+            TaskStatus::Running => "running",
+        };
+        let to_secs = |s: Option<SystemTime>| -> Option<u64> {
+            s.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs())
+        };
+        Self {
+            id: t.id.clone(),
+            repo_id: t.repo_id.clone(),
+            status: status.to_string(),
+            error: t.error.clone(),
+            started_at: to_secs(t.started_at),
+            finished_at: to_secs(t.finished_at),
         }
     }
 }
@@ -378,6 +518,48 @@ mod tests {
         assert_eq!(parse_tqdm_line("100%|##########"), Some(100.0));
         assert_eq!(parse_tqdm_line("no percent here"), None);
         assert_eq!(parse_tqdm_line("0%|"), Some(0.0));
+    }
+
+    #[test]
+    fn cleans_ansi_and_cr_from_tqdm_lines() {
+        // Реальная строка tqdm/hf 1.16 из stderr.
+        let raw = "\rDownloading (incomplete total...):  10%|██        | 13.7k/27.2M [00:01<00:20, 3.61kB/s]\u{1b}[A";
+        let clean = clean_progress_line(raw);
+        assert!(!clean.contains('\r') && !clean.contains('\u{1b}'), "{clean:?}");
+        assert_eq!(parse_tqdm_line(&clean), Some(10.0));
+        assert!(clean.contains("Downloading"), "{clean:?}");
+
+        // Несколько обновлений в одной строке (через \r) — берём последнее.
+        let multi = "\rFetching 10 files:  70%|███████   | 7/10 [00:01<00:00]\u{1b}[A\rFetching 10 files: 100%|██████████| 10/10 [00:01<00:00]";
+        let clean = clean_progress_line(multi);
+        assert_eq!(parse_tqdm_line(&clean), Some(100.0));
+        assert!(clean.starts_with("Fetching 10 files: 100%"), "{clean:?}");
+    }
+
+    #[test]
+    fn history_is_persisted_and_restored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.json");
+        let script = "#!/run/current-system/sw/bin/bash\necho 'progress 50%' >&2\nsleep 0.1\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        mgr.attach_history_file(path.clone());
+        let id = mgr.add("org/model".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(None);
+            let hist = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && t.status == TaskStatus::Completed) { break; }
+            if Instant::now() > deadline { panic!("task not finished in time"); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let client2 = make_client(&tmp, "#!/run/current-system/sw/bin/bash\n");
+        let mut mgr2 = DownloadManager::new(client2, 1);
+        mgr2.attach_history_file(path.clone());
+        let hist = mgr2.history().to_vec();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].repo_id, "org/model");
+        assert_eq!(hist[0].status, TaskStatus::Completed);
     }
 
     #[test]

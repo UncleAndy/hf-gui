@@ -176,12 +176,19 @@ impl HfClient {
     }
 
     /// Запустить `hf download <id> --local-dir <корень>/<автор>/<модель>`
-    /// и стримить строки stderr.
+    /// и стримить строки stderr (tqdm-прогресс).
+    ///
+    /// Без `--quiet`: он в hf 1.16 выключает прогресс-бар (Output::set_mode(quiet)
+    /// -> disable_progress_bars()). Дополнительно tqdm отключается при не-TTY
+    /// stderr — лечится `TQDM_POSITION=-1`; `HF_HUB_DISABLE_PROGRESS_BARS=0`
+    /// запрещает hf программно выключать прогресс.
     pub fn spawn_download(&self, repo_id: &str) -> Result<SpawnedProcess, HfError> {
         let target = self.target_dir(repo_id);
         let mut cmd = self.cmd();
-        cmd.arg("download").arg(repo_id).arg("--quiet");
+        cmd.arg("download").arg(repo_id);
         cmd.arg("--local-dir").arg(&target);
+        cmd.env("TQDM_POSITION", "-1");
+        cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
         SpawnedProcess::new(cmd).map_err(HfError::from)
     }
 }
@@ -311,7 +318,8 @@ mod tests {
         let hf = tmp.path().join("fake-hf");
         let log = tmp.path().join("args.log");
         let script = format!(
-            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\n",
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\necho \"ENV:$TQDM_POSITION:$HF_HUB_DISABLE_PROGRESS_BARS\" >> \"{}\"\n",
+            log.display(),
             log.display()
         );
         std::fs::write(&hf, script).unwrap();
@@ -338,6 +346,8 @@ mod tests {
             recorded.contains(&storage.join("org").join("name").to_string_lossy().to_string()),
             "{recorded}"
         );
+        assert!(!recorded.contains("--quiet"), "quiet глушит прогресс: {recorded}");
+        assert!(recorded.contains("ENV:-1:0"), "прогресс-переменные: {recorded}");
     }
 
     #[test]

@@ -63,7 +63,13 @@ pub fn run() {
     }
 
     let mgr_client = HfClient::new(hf_bin).with_storage_dir(storage_dir).with_hf_token(hf_token.clone());
-    let mgr = DownloadManager::new(mgr_client, max_concurrent);
+    let mut mgr = DownloadManager::new(mgr_client, max_concurrent);
+    // История загрузок переживает перезапуск приложения.
+    let history_path = Config::config_path()
+        .parent()
+        .map(|d| d.join("downloads_history.json"))
+        .unwrap_or_else(|| PathBuf::from("downloads_history.json"));
+    mgr.attach_history_file(history_path);
     let mut state = AppState::new(config);
     state.hf_token = hf_token;
     let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr)));
