@@ -673,19 +673,20 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
         "Активных: {} • В очереди: {} • На паузе: {} • Завершено: {}",
         running, queued, paused, history_len
     );
-    let ctx_c = ctx.clone();
-    let ui_c = ui.clone();
-    let ctx_r = ctx.clone();
-    let ui_r = ui.clone();
+    let ctx_t = ctx.clone();
+    let ui_t = ui.clone();
+    let ctx_d = ctx.clone();
+    let ui_d = ui.clone();
+    let window = w.window.clone();
     downloads_page::render_tasks(
         &w.downloads,
         &status,
         &tasks,
         move |task_id: &str| {
-            on_cancel_clicked(&ctx_c, &ui_c, task_id);
+            on_toggle_clicked(&ctx_t, &ui_t, task_id);
         },
         move |task_id: &str| {
-            on_resume_clicked(&ctx_r, &ui_r, task_id);
+            confirm_delete_download(&ctx_d, &window, &ui_d, task_id);
         },
     );
 }
@@ -714,27 +715,105 @@ fn confirm_delete_cache(ctx: &Rc<std::cell::RefCell<AppCtx>>, window: &adw::Appl
     });
 }
 
-/// Кнопка отмены загрузки.
-fn on_cancel_clicked(
+/// Кнопка «Запустить»/«Пауза» у задачи загрузки.
+///
+/// Активная (идёт/в очереди) — приостановить; остановленная — запустить:
+/// пауза → из паузы в очередь; завершённая/с ошибкой/отменённая — убрать
+/// старую строку и поставить модель в очередь заново.
+fn on_toggle_clicked(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
     ui: &Rc<std::cell::RefCell<Ui>>,
     task_id: &str,
 ) {
-    let _ = ctx.borrow_mut().download_manager.cancel(task_id);
+    let (status, repo) = {
+        let c = ctx.borrow();
+        match c.download_manager.find_task(task_id) {
+            Some(t) => (Some(t.status.clone()), t.repo_id.clone()),
+            None => (None, String::new()),
+        }
+    };
+    match status {
+        Some(crate::downloads::TaskStatus::Running)
+        | Some(crate::downloads::TaskStatus::Queued) => {
+            let ok = ctx.borrow_mut().download_manager.pause(task_id);
+            log::op("DOWNLOAD", &format!("пауза: {task_id} — {ok}"));
+        }
+        Some(crate::downloads::TaskStatus::Paused) => {
+            let ok = ctx.borrow_mut().download_manager.resume_paused(task_id);
+            log::op("DOWNLOAD", &format!("запуск из паузы: {task_id} — {ok}"));
+        }
+        Some(_) => {
+            // Завершённая/ошибка/отменённая: убрать строку, поставить заново.
+            let removed = ctx.borrow_mut().download_manager.remove_task(task_id);
+            if !repo.is_empty() {
+                ctx.borrow_mut().download_manager.add(repo.clone());
+                log::op("DOWNLOAD", &format!("перезапуск: {repo} (строка убрана: {removed})"));
+            }
+        }
+        None => {}
+    }
     ui.borrow_mut().downloads_dirty = true;
     render_downloads(ctx, ui);
 }
 
-/// Кнопка «Продолжить» у задачи-паузы: ставит модель в очередь на докачку.
-fn on_resume_clicked(
+/// Кнопка «Удалить» у задачи: подтверждение, затем модель удаляется из
+/// каталога хранения и из списка загрузок.
+fn confirm_delete_download(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    window: &adw::ApplicationWindow,
     ui: &Rc<std::cell::RefCell<Ui>>,
     task_id: &str,
 ) {
-    let ok = ctx.borrow_mut().download_manager.resume_paused(task_id);
-    log::op("DOWNLOAD", &format!("кнопка Продолжить: {task_id} — {ok}"));
-    ui.borrow_mut().downloads_dirty = true;
-    render_downloads(ctx, ui);
+    let repo = {
+        let c = ctx.borrow();
+        c.download_manager.find_task(task_id).map(|t| t.repo_id.clone())
+    };
+    let Some(repo) = repo else {
+        return;
+    };
+    let dialog = gtk4::AlertDialog::builder()
+        .message(format!("Удалить модель «{repo}»?"))
+        .detail("Модель будет удалена из каталога хранения и из списка загрузок. Операцию нельзя отменить.")
+        .buttons(["Отмена", "Удалить"])
+        .cancel_button(0)
+        .default_button(1)
+        .build();
+    let ctx_c = ctx.clone();
+    let ui_c = ui.clone();
+    let repo_c = repo.clone();
+    log::op("DELETE", &format!("диалог удаления из загрузок: {repo}"));
+    dialog.choose(Some(window), None::<&gtk4::gio::Cancellable>, move |result| {
+        match result {
+            Ok(1) => {
+                log::op("DELETE", &format!("подтверждено удаление модели: {repo_c}"));
+                ctx_c.borrow_mut().download_manager.remove_repo_tasks(&repo_c);
+                ui_c.borrow_mut().downloads_dirty = true;
+                render_downloads(&ctx_c, &ui_c);
+                spawn_delete_model(ctx_c, repo_c);
+            }
+            Ok(_) => log::op("DELETE", &format!("отменено пользователем: {repo_c}")),
+            Err(e) => log::op("DELETE", &format!("диалог отменён: {e}")),
+        }
+    });
+}
+
+/// Удалить каталог модели из хранилища и обновить каталог/загрузки.
+fn spawn_delete_model(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
+    log::op("DELETE", &format!("удаление модели: {repo_id}"));
+    std::thread::spawn(move || {
+        let root = client.storage_root();
+        match crate::storage::delete(&root, &repo_id) {
+            Ok(()) => log::op("DELETE", &format!("удалено: {repo_id}")),
+            Err(e) => {
+                // Каталога может не быть (загрузка не успела создать файлы) —
+                // это не ошибка: строка загрузки всё равно убирается.
+                log::op("DELETE", &format!("каталог модели не удалён: {repo_id} — {e}"));
+            }
+        }
+        let _ = evt_tx.send(UiEvent::CacheRerender);
+    });
 }
 
 // ---------- фоновые задачи ----------

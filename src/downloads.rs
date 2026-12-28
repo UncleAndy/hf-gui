@@ -268,6 +268,96 @@ impl DownloadManager {
         self.max_concurrent
     }
 
+    /// Найти задачу по id в любом списке (running/queued/paused/history).
+    pub fn find_task(&self, task_id: &str) -> Option<&DownloadTask> {
+        self.running
+            .iter()
+            .map(|r| &r.task)
+            .find(|t| t.id == task_id)
+            .or_else(|| self.queued.iter().find(|t| t.id == task_id))
+            .or_else(|| self.paused.iter().find(|t| t.id == task_id))
+            .or_else(|| self.history.iter().find(|t| t.id == task_id))
+    }
+
+    /// Приостановить задачу: из очереди — просто в «паузу»; активную — убить
+    /// процесс hf (файлы `.incomplete` остаются на диске для докачки).
+    pub fn pause(&mut self, task_id: &str) -> bool {
+        if let Some(pos) = self.queued.iter().position(|t| t.id == task_id) {
+            let mut task = self.queued.remove(pos).unwrap();
+            task.status = TaskStatus::Paused;
+            log::op("DOWNLOAD", &format!("пауза (очередь): {}", task.repo_id));
+            self.paused.push(task);
+            return true;
+        }
+        if let Some(pos) = self.running.iter().position(|r| r.task.id == task_id) {
+            let mut rt = self.running.remove(pos);
+            rt.child.kill();
+            rt.task.status = TaskStatus::Paused;
+            log::op("DOWNLOAD", &format!("пауза (загрузка): {}", rt.task.repo_id));
+            self.paused.push(rt.task);
+            return true;
+        }
+        false
+    }
+
+    /// Убрать конкретную задачу из списка загрузок (любой статус).
+    pub fn remove_task(&mut self, task_id: &str) -> bool {
+        let mut removed = false;
+        let before = self.history.len();
+        self.history.retain(|t| t.id != task_id);
+        removed |= self.history.len() != before;
+        let before = self.paused.len();
+        self.paused.retain(|t| t.id != task_id);
+        removed |= self.paused.len() != before;
+        let before = self.queued.len();
+        self.queued.retain(|t| t.id != task_id);
+        removed |= self.queued.len() != before;
+        let mut killed = false;
+        self.running.retain_mut(|r| {
+            if r.task.id == task_id {
+                r.child.kill();
+                killed = true;
+                false
+            } else {
+                true
+            }
+        });
+        removed |= killed;
+        if removed {
+            self.persist_history();
+        }
+        removed
+    }
+
+    /// Убрать все записи о репозитории из списка загрузок (любой статус).
+    pub fn remove_repo_tasks(&mut self, repo_id: &str) -> bool {
+        let mut removed = false;
+        let before = self.history.len();
+        self.history.retain(|t| t.repo_id != repo_id);
+        removed |= self.history.len() != before;
+        let before = self.paused.len();
+        self.paused.retain(|t| t.repo_id != repo_id);
+        removed |= self.paused.len() != before;
+        let before = self.queued.len();
+        self.queued.retain(|t| t.repo_id != repo_id);
+        removed |= self.queued.len() != before;
+        let mut killed = false;
+        self.running.retain_mut(|r| {
+            if r.task.repo_id == repo_id {
+                r.child.kill();
+                killed = true;
+                false
+            } else {
+                true
+            }
+        });
+        removed |= killed;
+        if removed {
+            self.persist_history();
+        }
+        removed
+    }
+
     /// Отменить задачу. Возвращает true, если задача была найдена и отменена.
     pub fn cancel(&mut self, task_id: &str) -> bool {
         // пауза — снять с паузы (убрать строку)
@@ -806,6 +896,45 @@ mod tests {
         mgr.set_paused(vec![("org/dup".to_string(), Some(10.0))]);
         mgr.add("org/dup".to_string());
         assert_eq!(mgr.paused_len(), 0);
+    }
+
+    #[test]
+    fn pause_running_task_moves_to_paused_and_resume_queues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\necho 'Downloading 1%' >&2\nsleep 5\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let id = mgr.add("org/slow".to_string());
+        mgr.poll(None);
+        assert_eq!(mgr.running_len(), 1);
+        assert!(mgr.pause(&id));
+        assert_eq!(mgr.running_len(), 0);
+        assert_eq!(mgr.paused_len(), 1);
+        assert_eq!(mgr.find_task(&id).unwrap().status, TaskStatus::Paused);
+        assert!(mgr.resume_paused(&id));
+        assert_eq!(mgr.queued_len(), 1);
+        assert_eq!(mgr.paused_len(), 0);
+    }
+
+    #[test]
+    fn remove_task_and_remove_repo_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\n");
+        let mut mgr = DownloadManager::new(client, 1);
+        mgr.set_paused(vec![
+            ("org/a".to_string(), Some(5.0)),
+            ("org/b".to_string(), Some(7.0)),
+        ]);
+        assert_eq!(mgr.paused_len(), 2);
+        // remove_task по id паузы
+        assert!(mgr.remove_task("paused:org/a"));
+        assert_eq!(mgr.paused_len(), 1);
+        // remove_repo_tasks убирает всё по repo_id (очередь + пауза)
+        mgr.add("org/a".to_string());
+        assert_eq!(mgr.queued_len(), 1);
+        assert!(mgr.remove_repo_tasks("org/a"));
+        assert_eq!(mgr.queued_len(), 0);
+        assert_eq!(mgr.paused_len(), 1);
     }
 
     #[test]
