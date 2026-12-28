@@ -82,6 +82,65 @@ impl Config {
     }
 }
 
+/// Секреты приложения (токен Hugging Face). Хранятся в отдельном файле с
+/// правами 0600 — отдельно от конфигурации.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct Secrets {
+    pub hf_token: Option<String>,
+}
+
+impl Secrets {
+    pub fn secrets_path() -> PathBuf {
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("hf-gui").join("secrets.toml")
+    }
+
+    pub fn load(path: &Path) -> Self {
+        let data = match fs::read_to_string(path) {
+            Ok(d) => d,
+            Err(_) => return Self::default(),
+        };
+        toml::from_str(&data).unwrap_or_default()
+    }
+
+    /// Атомарное сохранение с правами 0600 (файл доступен только владельцу).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let tmp = path.with_extension("tmp");
+        let data = toml::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(&tmp, data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = fs::metadata(&tmp)?.permissions();
+            p.set_mode(0o600);
+            fs::set_permissions(&tmp, p)?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Токен из файла секретов; пустой/отсутствующий → None.
+    pub fn load_hf_token(path: &Path) -> Option<String> {
+        let token = Self::load(path).hf_token;
+        token.filter(|t| !t.trim().is_empty())
+    }
+
+    /// Сохранить токен (или None для очистки). Пустой/пробельный → None.
+    pub fn save_hf_token(path: &Path, token: Option<&str>) -> std::io::Result<()> {
+        let trimmed = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        Secrets { hf_token: trimmed }.save(path)
+    }
+}
+
 /// Проверить, что каталог существует, является каталогом и доступен для записи.
 pub fn validate_cache_dir(path: &Path) -> Result<(), ValidationError> {
     if !path.exists() {
@@ -167,6 +226,26 @@ mod tests {
         let garbage = dir.path().join("garbage.toml");
         fs::write(&garbage, b"this is not toml = [").unwrap();
         assert_eq!(Config::load(&garbage), Config::default());
+    }
+
+    #[test]
+    fn secrets_roundtrip_and_0600_perms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hf-gui").join("secrets.toml");
+        Secrets::save_hf_token(&path, Some("hf_secret_token_123")).unwrap();
+        assert_eq!(
+            Secrets::load_hf_token(&path).as_deref(),
+            Some("hf_secret_token_123")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // очистка токена
+        Secrets::save_hf_token(&path, Some("   ")).unwrap();
+        assert_eq!(Secrets::load_hf_token(&path), None);
     }
 
     #[test]

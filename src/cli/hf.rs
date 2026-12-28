@@ -58,6 +58,8 @@ impl From<RunnerError> for HfError {
 pub struct HfClient {
     hf_bin: PathBuf,
     cache_dir: Option<PathBuf>,
+    /// Токен доступа к Hugging Face Hub. Передаётся в subprocess как `HF_TOKEN`.
+    hf_token: Option<String>,
 }
 
 impl HfClient {
@@ -65,6 +67,7 @@ impl HfClient {
         Self {
             hf_bin,
             cache_dir: None,
+            hf_token: None,
         }
     }
 
@@ -73,8 +76,17 @@ impl HfClient {
         self
     }
 
+    pub fn with_hf_token(mut self, token: Option<String>) -> Self {
+        self.hf_token = token.filter(|t| !t.trim().is_empty());
+        self
+    }
+
     fn cmd(&self) -> Command {
-        base_hf_cmd(&self.hf_bin)
+        let mut cmd = base_hf_cmd(&self.hf_bin);
+        if let Some(token) = &self.hf_token {
+            cmd.env("HF_TOKEN", token);
+        }
+        cmd
     }
 
     fn append_cache_dir(&self, cmd: &mut Command) {

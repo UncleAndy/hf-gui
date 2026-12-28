@@ -44,6 +44,8 @@ pub struct AppState {
     pub auth: AuthState,
     pub config: Config,
     pub cache_dir: Option<PathBuf>,
+    /// Токен Hugging Face (из файла секретов). Передаётся как `HF_TOKEN` в subprocess.
+    pub hf_token: Option<String>,
 }
 
 impl AppState {
@@ -54,6 +56,7 @@ impl AppState {
             auth: AuthState::Unknown,
             config,
             cache_dir,
+            hf_token: None,
         }
     }
 
@@ -97,6 +100,9 @@ pub struct AppCtx {
     pub search_id: u64,
     pub current_search_cancel: Option<Arc<AtomicBool>>,
     pub need_catalog_refresh: bool,
+    /// Репозитории, чей старт упал с ошибкой авторизации — перезапустятся
+    /// после ввода токена в диалоге.
+    pub failed_auth_repos: Vec<String>,
 }
 
 impl AppCtx {
@@ -110,6 +116,7 @@ impl AppCtx {
             search_id: 0,
             current_search_cancel: None,
             need_catalog_refresh: false,
+            failed_auth_repos: Vec::new(),
         }
     }
 

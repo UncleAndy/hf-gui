@@ -57,11 +57,32 @@ pub enum ManagerEvent {
     Progress(String, String),
     /// Задача завершилась (состояние + опциональная ошибка).
     Finished(String, TaskStatus),
+    /// Задача завершилась с ошибкой авторизации (требуется токен).
+    /// (id задачи, repo_id, detail — последние непустые строки stderr).
+    AuthRequired(String, String, String),
+}
+
+/// Грубое определение «требуется токен/доступ к репозиторию» по stderr `hf`.
+pub fn looks_auth_required(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    let patterns = [
+        "access denied",
+        "requires approval",
+        "unauthorized",
+        "401",
+        "403",
+        "invalid token",
+        "invalid access token",
+        "missing token",
+    ];
+    patterns.iter().any(|p| text.contains(p))
 }
 
 struct RunningTask {
     task: DownloadTask,
     child: SpawnedProcess,
+    /// Последние строки stderr (для диагностики ошибки), до ~10 штук.
+    stderr_lines: Vec<String>,
 }
 
 /// Очередь загрузок. Объект живет в главном потоке, spawn — в подпроцессе.
@@ -155,6 +176,11 @@ impl DownloadManager {
         self.client = self.client.clone().with_cache_dir(dir);
     }
 
+    /// Сменить токен авторизации для этого менеджера.
+    pub fn set_token(&mut self, token: Option<String>) {
+        self.client = self.client.clone().with_hf_token(token);
+    }
+
     /// Очистить завершённые задачи из истории.
     pub fn clear_finished(&mut self) {
         self.history.retain(|t| !t.status.is_finished());
@@ -168,6 +194,10 @@ impl DownloadManager {
                 let pct = parse_tqdm_line(&line);
                 rt.task.progress_line = Some(line.clone());
                 rt.task.progress_pct = pct;
+                rt.stderr_lines.push(line.clone());
+                if rt.stderr_lines.len() > 10 {
+                    rt.stderr_lines.remove(0);
+                }
                 if let Some(e) = events { let _ = e.send(ManagerEvent::Progress(rt.task.id.clone(), line)); }
             }
         }
@@ -184,12 +214,63 @@ impl DownloadManager {
             };
             let mut rt = self.running.remove(i);
             rt.task.finished_at = Some(SystemTime::now());
+            // Вычитать остаток stderr (процесс мёртв — канал замкнётся).
+            // Для успешных задач stderr не нужен — пропускаем ожидание.
+            let mut stderr_lines = rt.stderr_lines;
+            if code != 0 {
+                let drain_deadline = SystemTime::now() + std::time::Duration::from_millis(100);
+                loop {
+                    match rt.child.stderr_rx.try_recv() {
+                        Ok(line) => stderr_lines.push(line),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            if SystemTime::now() >= drain_deadline { break; }
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+            let stderr_text = stderr_lines.join("\n");
+            let detail = stderr_lines
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
             rt.task.status = if code == 0 {
                 TaskStatus::Completed
+            } else if looks_auth_required(&stderr_text) {
+                let detail = if detail.is_empty() {
+                    format!("ошибка hf (код {})", code)
+                } else {
+                    detail
+                };
+                rt.task.error = Some(detail.clone());
+                TaskStatus::Failed(detail.clone())
             } else {
-                TaskStatus::Failed(format!("код {}", code))
+                let d = if detail.is_empty() {
+                    format!("код {}", code)
+                } else {
+                    detail
+                };
+                rt.task.error = Some(d.clone());
+                TaskStatus::Failed(d)
             };
-            if let Some(e) = events { let _ = e.send(ManagerEvent::Finished(rt.task.id.clone(), rt.task.status.clone())); }
+            if let Some(e) = events {
+                let _ = e.send(ManagerEvent::Finished(rt.task.id.clone(), rt.task.status.clone()));
+                if code != 0 && looks_auth_required(&stderr_text) {
+                    let _ = e.send(ManagerEvent::AuthRequired(
+                        rt.task.id.clone(),
+                        rt.task.repo_id.clone(),
+                        rt.task.error.clone().unwrap_or_else(|| "ошибка авторизации".into()),
+                    ));
+                }
+            }
             self.history.push(rt.task);
             // НЕ увеличиваем i — после remove следующий элемент сдвинулся влево
         }
@@ -203,7 +284,7 @@ impl DownloadManager {
                     task.started_at = Some(SystemTime::now());
                     let id = task.id.clone();
                     if let Some(e) = events { let _ = e.send(ManagerEvent::Started(id)); }
-                    self.running.push(RunningTask { task, child });
+                    self.running.push(RunningTask { task, child, stderr_lines: Vec::new() });
                 }
                 Err(e) => {
                     task.status = TaskStatus::Failed(e.to_string());
@@ -365,5 +446,66 @@ mod tests {
         }
         mgr.clear_finished();
         assert!(mgr.history().is_empty());
+    }
+
+    #[test]
+    fn looks_auth_required_matches_gate_errors() {
+        assert!(looks_auth_required("Access Denied: User has no access to this repository"));
+        assert!(looks_auth_required("401 Client Error: Unauthorized"));
+        assert!(looks_auth_required("invalid token provided"));
+        assert!(looks_auth_required("requires approval for gated repo"));
+        assert!(!looks_auth_required("downloading model... 42.5%"));
+        assert!(!looks_auth_required(""));
+    }
+
+    #[test]
+    fn auth_failure_emits_auth_required_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\necho 'Access Denied: User has no access to this repository' >&2\nexit 1\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, rx) = mpsc::channel();
+        let id = mgr.add("gated/one".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen_auth = false;
+        loop {
+            mgr.poll(Some(&tx));
+            while let Ok(ev) = rx.try_recv() {
+                if let ManagerEvent::AuthRequired(task_id, repo_id, _detail) = ev {
+                    assert_eq!(task_id, id);
+                    assert_eq!(repo_id, "gated/one");
+                    seen_auth = true;
+                }
+            }
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && matches!(t.status, TaskStatus::Failed(_))) { break; }
+            if Instant::now() > deadline { panic!("task not failed in time"); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(seen_auth, "ожидаем AuthRequired-событие");
+        let hist: Vec<_> = mgr.history().to_vec();
+        let task = hist.iter().find(|t| t.id == id).unwrap();
+        assert!(matches!(task.status, TaskStatus::Failed(_)));
+    }
+
+    #[test]
+    fn non_auth_failure_does_not_emit_auth_required() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\necho 'connection refused' >&2\nexit 7\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, rx) = mpsc::channel();
+        let id = mgr.add("a/b".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            while let Ok(ev) = rx.try_recv() {
+                if let ManagerEvent::AuthRequired(..) = ev { panic!("не должно быть AuthRequired"); }
+            }
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && matches!(t.status, TaskStatus::Failed(_))) { break; }
+            if Instant::now() > deadline { panic!("task not failed in time"); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

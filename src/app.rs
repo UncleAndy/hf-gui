@@ -18,11 +18,11 @@ use libadwaita::prelude::*;
 
 use crate::cli::hf::{HfClient, HfError};
 use crate::cli::models::CacheEntry;
-use crate::config::{self, Config};
-use crate::downloads::{DownloadManager, DownloadTask};
+use crate::config::{self, Config, Secrets};
+use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent};
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, search_page, settings_page, sidebar};
+use crate::ui::{catalog_page, downloads_page, search_page, settings_page, sidebar, token_dialog};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -51,10 +51,13 @@ pub fn run() {
     let hf_bin = PathBuf::from("hf");
     let cache_dir = config.cache_dir.clone();
     let max_concurrent = config.default_concurrent_downloads.max(1);
+    let hf_token = Secrets::load_hf_token(&Secrets::secrets_path());
 
-    let mgr_client = HfClient::new(hf_bin).with_cache_dir(cache_dir);
+    let mgr_client = HfClient::new(hf_bin).with_cache_dir(cache_dir).with_hf_token(hf_token.clone());
     let mgr = DownloadManager::new(mgr_client, max_concurrent);
-    let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(AppState::new(config), mgr)));
+    let mut state = AppState::new(config);
+    state.hf_token = hf_token;
+    let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr)));
 
     let app = adw::Application::new(
         Some("com.uncleandyv.hfgui"),
@@ -335,11 +338,10 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
         search_page::clear_list(&w.search);
     }
 
-    let cache_dir = ctx.borrow().state.effective_cache_dir();
     let evt_tx = ctx.borrow().evt_tx.clone();
     let q = query.clone();
+    let client = client_for(ctx);
     std::thread::spawn(move || {
-        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
         let result = client.search_models_cancellable(&q, 20, cancel);
         let _ = evt_tx.send(UiEvent::SearchDone(token, result.map_err(|e| e.to_string())));
     });
@@ -430,8 +432,63 @@ fn handle_ui_event(
             spawn_catalog_refresh(ctx.clone());
         }
         UiEvent::SearchStarted(_, _) => {}
+        // События менеджера обрабатываются синхронно в tick — этот arm не используется.
         UiEvent::DownloadEvent(_) => {}
     }
+}
+
+/// Требуется токен HF: запросить его в диалоге, если его ещё нет.
+fn handle_auth_required(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str, detail: &str) {
+    let has_token = ctx.borrow().state.hf_token.is_some();
+    if has_token {
+        // Токен уже есть, но hf отказал — показать реальную ошибку.
+        let window = ui.borrow().window.clone();
+        let dialog = gtk4::AlertDialog::builder()
+            .message("Доступ отклонён")
+            .detail(detail.to_string())
+            .buttons(["ОК"])
+            .build();
+        dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, |_| {});
+        return;
+    }
+    // Добавить репозиторий в список ожидающих повторной попытки после сохранения токена.
+    {
+        let mut c = ctx.borrow_mut();
+        if !c.failed_auth_repos.iter().any(|r| r == repo_id) {
+            c.failed_auth_repos.push(repo_id.to_string());
+        }
+    }
+    let window = ui.borrow().window.clone();
+    let body = format!(
+        "Загрузка «{repo_id}» требует токен доступа к Hugging Face Hub.\n\nВведите токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
+    );
+    let ctx_c = ctx.clone();
+    let ui_c = ui.clone();
+    token_dialog::show(&window, "Требуется токен Hugging Face", &body, move |token| {
+        apply_token(&ctx_c, &ui_c, token);
+    });
+}
+
+/// Сохранить токен, передать его менеджеру загрузок, перезапустить отменённые
+/// загрузки с ошибкой авторизации и обновить статус-бар.
+fn apply_token(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    token: &str,
+) {
+    let _ = Secrets::save_hf_token(&Secrets::secrets_path(), Some(token));
+    let repos = {
+        let mut c = ctx.borrow_mut();
+        c.state.hf_token = Some(token.to_string());
+        c.download_manager.set_token(Some(token.to_string()));
+        std::mem::take(&mut c.failed_auth_repos)
+    };
+    for repo_id in repos {
+        ctx.borrow_mut().download_manager.add(repo_id);
+    }
+    ui.borrow_mut().downloads_dirty = true;
+    status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
+    spawn_hf_detection(ctx.clone());
 }
 
 /// Главный тик: раздача событий, опрос загрузок, перерисовка.
@@ -447,15 +504,26 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
 
     // 2. Опросить загрузки.
     let mut downloads_changed = false;
+    let mut auth_events: Vec<(String, String, String)> = Vec::new();
     {
         let mut c = ctx.borrow_mut();
         let before = c.download_manager.history().len();
-        c.download_manager.poll(None);
+        let (t_tx, t_rx) = std::sync::mpsc::channel::<ManagerEvent>();
+        c.download_manager.poll(Some(&t_tx));
         let after = c.download_manager.history().len();
         if after > before {
             c.need_catalog_refresh = true;
             downloads_changed = true;
         }
+        while let Ok(ev) = t_rx.try_recv() {
+            if let ManagerEvent::AuthRequired(task_id, repo_id, detail) = ev {
+                auth_events.push((task_id, repo_id, detail));
+            }
+        }
+    }
+    // Показать диалог токена (или ошибку, если токен уже есть).
+    for (_task_id, repo_id, detail) in auth_events {
+        handle_auth_required(ctx, ui, &repo_id, &detail);
     }
 
     // 3. Статус-бар.
@@ -569,12 +637,19 @@ fn on_cancel_clicked(
 
 // ---------- фоновые задачи ----------
 
+/// Собрать клиент `hf` текущего состояния: путь, каталог кэша, токен.
+fn client_for(ctx: &Rc<std::cell::RefCell<AppCtx>>) -> HfClient {
+    let c = ctx.borrow();
+    HfClient::new(PathBuf::from("hf"))
+        .with_cache_dir(c.state.effective_cache_dir())
+        .with_hf_token(c.state.hf_token.clone())
+}
+
 /// Определить hf и авторизацию в фоне.
 fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
-    let cache_dir = ctx.borrow().state.effective_cache_dir();
     let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
     std::thread::spawn(move || {
-        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
         let status = match client.version() {
             Ok(v) => {
                 match client.whoami() {
@@ -601,10 +676,9 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 
 /// Запросить список кэша в фоне.
 fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
-    let cache_dir = ctx.borrow().state.effective_cache_dir();
     let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
     std::thread::spawn(move || {
-        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
         let result = client.cache_list().map_err(|e| e.to_string());
         let _ = evt_tx.send(UiEvent::CacheListDone(result));
     });
@@ -612,10 +686,9 @@ fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 
 /// Удалить модель из кэша в фоне.
 fn spawn_cache_rm(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
-    let cache_dir = ctx.borrow().state.effective_cache_dir();
     let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
     std::thread::spawn(move || {
-        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
         match client.cache_rm(&repo_id) {
             Ok(()) => {
                 let _ = evt_tx.send(UiEvent::CacheRerender);
