@@ -1,0 +1,369 @@
+//! Менеджер загрузок: очередь, параллелизм, отмена, прогресс.
+
+use crate::cli::hf::HfClient;
+use crate::cli::runner::SpawnedProcess;
+use std::collections::VecDeque;
+use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed(String),
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn is_finished(&self) -> bool {
+        matches!(self, TaskStatus::Completed | TaskStatus::Failed(_) | TaskStatus::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadTask {
+    pub id: String,
+    pub repo_id: String,
+    pub status: TaskStatus,
+    pub progress_line: Option<String>,
+    pub progress_pct: Option<f64>,
+    pub error: Option<String>,
+    pub started_at: Option<SystemTime>,
+    pub finished_at: Option<SystemTime>,
+}
+
+impl DownloadTask {
+    fn new(id: String, repo_id: String) -> Self {
+        Self {
+            id,
+            repo_id,
+            status: TaskStatus::Queued,
+            progress_line: None,
+            progress_pct: None,
+            error: None,
+            started_at: None,
+            finished_at: None,
+        }
+    }
+}
+
+/// События, выдаваемые менеджером на UI.
+#[derive(Debug, Clone)]
+pub enum ManagerEvent {
+    /// Задача запущена.
+    Started(String),
+    /// Новая строка stderr (прогресс).
+    Progress(String, String),
+    /// Задача завершилась (состояние + опциональная ошибка).
+    Finished(String, TaskStatus),
+}
+
+struct RunningTask {
+    task: DownloadTask,
+    child: SpawnedProcess,
+}
+
+/// Очередь загрузок. Объект живет в главном потоке, spawn — в подпроцессе.
+pub struct DownloadManager {
+    client: HfClient,
+    history: Vec<DownloadTask>,
+    queued: VecDeque<DownloadTask>,
+    running: Vec<RunningTask>,
+    max_concurrent: usize,
+}
+
+fn new_id(repo_id: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{}", repo_id, now)
+}
+
+impl DownloadManager {
+    pub fn new(client: HfClient, max_concurrent: u32) -> Self {
+        Self {
+            client,
+            history: Vec::new(),
+            queued: VecDeque::new(),
+            running: Vec::new(),
+            max_concurrent: max_concurrent.max(1) as usize,
+        }
+    }
+
+    /// Изменить максимум параллельных загрузок (1–3).
+    pub fn set_max_concurrent(&mut self, n: u32) {
+        self.max_concurrent = n.clamp(1, 3) as usize;
+    }
+
+    /// Добавить задачу в очередь; вернёт id.
+    pub fn add(&mut self, repo_id: String) -> String {
+        let id = new_id(&repo_id);
+        self.queued.push_back(DownloadTask::new(id.clone(), repo_id));
+        id
+    }
+
+    pub fn history(&self) -> &[DownloadTask] {
+        &self.history
+    }
+
+    pub fn queued_tasks(&self) -> &VecDeque<DownloadTask> {
+        &self.queued
+    }
+
+    pub fn running_tasks(&self) -> impl Iterator<Item = &DownloadTask> {
+        self.running.iter().map(|r| &r.task)
+    }
+
+    pub fn running_len(&self) -> usize {
+        self.running.len()
+    }
+
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        self.max_concurrent
+    }
+
+    /// Отменить задачу. Возвращает true, если задача была найдена и отменена.
+    pub fn cancel(&mut self, task_id: &str) -> bool {
+        // пришла быть отменена из очереди
+        if let Some(pos) = self.queued.iter().position(|t| t.id == task_id) {
+            let mut task = self.queued.remove(pos).unwrap();
+            task.status = TaskStatus::Cancelled;
+            task.finished_at = Some(SystemTime::now());
+            self.history.push(task);
+            return true;
+        }
+        // пришла быть отменена из running
+        if let Some(pos) = self.running.iter().position(|r| r.task.id == task_id) {
+            let mut rt = self.running.remove(pos);
+            rt.child.kill();
+            rt.task.status = TaskStatus::Cancelled;
+            rt.task.finished_at = Some(SystemTime::now());
+            self.history.push(rt.task);
+            return true;
+        }
+        false
+    }
+
+    /// Сменить каталог кэша для этого менеджера.
+    pub fn set_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.client = self.client.clone().with_cache_dir(dir);
+    }
+
+    /// Очистить завершённые задачи из истории.
+    pub fn clear_finished(&mut self) {
+        self.history.retain(|t| !t.status.is_finished());
+    }
+
+    /// Обновить: прочитать stderr, обновить завершённые, стартовать новые.
+    pub fn poll(&mut self, events: Option<&mpsc::Sender<ManagerEvent>>) {
+        // 1. stderr сводок
+        for rt in self.running.iter_mut() {
+            while let Ok(line) = rt.child.stderr_rx.try_recv() {
+                let pct = parse_tqdm_line(&line);
+                rt.task.progress_line = Some(line.clone());
+                rt.task.progress_pct = pct;
+                if let Some(e) = events { let _ = e.send(ManagerEvent::Progress(rt.task.id.clone(), line)); }
+            }
+        }
+
+        // 2. завершенные — переносим в историю
+        let mut i = 0;
+        while i < self.running.len() {
+            let (code, _stdout) = match self.running[i].child.try_wait() {
+                Some(x) => x,
+                None => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let mut rt = self.running.remove(i);
+            rt.task.finished_at = Some(SystemTime::now());
+            rt.task.status = if code == 0 {
+                TaskStatus::Completed
+            } else {
+                TaskStatus::Failed(format!("код {}", code))
+            };
+            if let Some(e) = events { let _ = e.send(ManagerEvent::Finished(rt.task.id.clone(), rt.task.status.clone())); }
+            self.history.push(rt.task);
+            // НЕ увеличиваем i — после remove следующий элемент сдвинулся влево
+        }
+
+        // 3. запускаем следующие
+        while self.running.len() < self.max_concurrent {
+            let Some(mut task) = self.queued.pop_front() else { break };
+            match self.client.spawn_download(&task.repo_id) {
+                Ok(child) => {
+                    task.status = TaskStatus::Running;
+                    task.started_at = Some(SystemTime::now());
+                    let id = task.id.clone();
+                    if let Some(e) = events { let _ = e.send(ManagerEvent::Started(id)); }
+                    self.running.push(RunningTask { task, child });
+                }
+                Err(e) => {
+                    task.status = TaskStatus::Failed(e.to_string());
+                    task.error = Some(e.to_string());
+                    task.finished_at = Some(SystemTime::now());
+                    if let Some(e) = events { let _ = e.send(ManagerEvent::Finished(task.id.clone(), task.status.clone())); }
+                    self.history.push(task);
+                }
+            }
+        }
+    }
+}
+
+/// Извлечь процент из tqdm-подобной строки ("... 42% ...").
+pub fn parse_tqdm_line(line: &str) -> Option<f64> {
+    let start = line.find('%')?;
+    let before = line[..start].trim_end();
+    let bytes = before.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.') {
+        i -= 1;
+    }
+    let num_str = before[i..].trim();
+    if num_str.is_empty() {
+        return None;
+    }
+    if num_str.matches('.').count() > 1 {
+        return None;
+    }
+    num_str.parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    fn make_fake_hf(tmp: &tempfile::TempDir, script: &str) -> PathBuf {
+        let hf = tmp.path().join("fake-hf");
+        fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            fs::set_permissions(&hf, p).unwrap();
+        }
+        hf
+    }
+
+    fn make_client(tmp: &tempfile::TempDir, script: &str) -> HfClient {
+        let hf = make_fake_hf(tmp, script);
+        HfClient::new(hf)
+    }
+
+    #[test]
+    fn parses_tqdm_percentages() {
+        assert_eq!(parse_tqdm_line("downloading model... 42.5%|#####     "), Some(42.5));
+        assert_eq!(parse_tqdm_line("100%|##########"), Some(100.0));
+        assert_eq!(parse_tqdm_line("no percent here"), None);
+        assert_eq!(parse_tqdm_line("0%|"), Some(0.0));
+    }
+
+    #[test]
+    fn instant_exit_0_task_completes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\necho 'chunking' >&2\nsleep 0.1\necho done\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, rx) = mpsc::channel();
+        let id = mgr.add("a/b".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            std::thread::sleep(Duration::from_millis(50));
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && t.status == TaskStatus::Completed) { break; }
+            if Instant::now() > deadline { panic!("task not completed in time"); }
+        }
+        let _ = rx;
+    }
+
+    #[test]
+    fn exit_nonzero_task_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\nexit 3\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, rx) = mpsc::channel();
+        let id = mgr.add("x/y".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            std::thread::sleep(Duration::from_millis(50));
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && matches!(t.status, TaskStatus::Failed(_))) { break; }
+            if Instant::now() > deadline { panic!("task not failed in time"); }
+        }
+        let _ = rx;
+    }
+
+    #[test]
+    fn cancel_running_task_marks_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\nsleep 30\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, _rx) = mpsc::channel();
+        let id = mgr.add("slow/one".to_string());
+        mgr.poll(Some(&tx));
+        assert_eq!(mgr.running_len(), 1);
+        assert!(mgr.cancel(&id));
+        assert_eq!(mgr.running_len(), 0);
+        let hist: Vec<_> = mgr.history().to_vec();
+        let task = hist.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(task.status, TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn one_slot_runs_sequential_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\nsleep 0.2\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, _rx) = mpsc::channel();
+        let id1 = mgr.add("a/b".to_string());
+        let id2 = mgr.add("c/d".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            std::thread::sleep(Duration::from_millis(50));
+            let hist: Vec<_> = mgr.history().to_vec();
+            let done: Vec<_> = hist.into_iter().filter(|t| t.status == TaskStatus::Completed).collect();
+            if done.len() >= 2 { break; }
+            if Instant::now() > deadline { panic!("tasks not completed in time"); }
+        }
+        let hist: Vec<_> = mgr.history().to_vec();
+        assert!(hist.iter().any(|t| t.id == id1));
+        assert!(hist.iter().any(|t| t.id == id2));
+    }
+
+    #[test]
+    fn clear_finished_empties_history_of_finished_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\nexit 0\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, _rx) = mpsc::channel();
+        let id = mgr.add("a/b".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            std::thread::sleep(Duration::from_millis(50));
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && t.status == TaskStatus::Completed) { break; }
+            if Instant::now() > deadline { panic!("not completed"); }
+        }
+        mgr.clear_finished();
+        assert!(mgr.history().is_empty());
+    }
+}

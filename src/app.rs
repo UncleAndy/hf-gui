@@ -1,0 +1,674 @@
+//! Точка входа, построение окна и центр управления состоянием.
+//!
+//! Живая архитектура: вся логика в GTK-потоке (`Rc<RefCell<AppCtx>>`),
+//! долгие операции (hf, поиск, каталог, загрузки) — в воркер-потоках,
+//! доставка событий — канал `UiEvent`, цикл обновления — `timeout_add_local` (~200 мс).
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gtk4::prelude::*;
+use gtk4::{gio, glib, Stack};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use crate::cli::hf::{HfClient, HfError};
+use crate::cli::models::CacheEntry;
+use crate::config::{self, Config};
+use crate::downloads::{DownloadManager, DownloadTask};
+use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
+use crate::ui::status_bar;
+use crate::ui::{catalog_page, downloads_page, search_page, settings_page, sidebar};
+
+/// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
+struct Ui {
+    window: adw::ApplicationWindow,
+    search: search_page::SearchWidgets,
+    catalog: catalog_page::CatalogWidgets,
+    downloads: downloads_page::DownloadsWidgets,
+    settings: settings_page::SettingsWidgets,
+    status_labels: Rc<std::cell::RefCell<status_bar::Labels>>,
+    /// Посеты поиска — не нужны, результаты рисуются сразу.
+    /// Записи кэша (по последнему полученному списку).
+    catalog_entries: std::cell::RefCell<Vec<CacheEntry>>,
+    /// Токен последнего дебаунс-поиска.
+    search_debounce: Rc<Cell<u64>>,
+    /// Флаг «программно меняем spin» (не сохранять в конфиг).
+    spin_programmatic: Rc<Cell<bool>>,
+    /// Метка последней перерисовки страницы загрузок.
+    last_downloads_render: std::cell::RefCell<Option<Instant>>,
+    /// Естественное требование перерисовать загрузки (кнопки).
+    downloads_dirty: bool,
+}
+
+/// Точка входа: создать приложение, привязать activate, запустить главный цикл.
+pub fn run() {
+    let config = Config::load(&Config::config_path());
+    let hf_bin = PathBuf::from("hf");
+    let cache_dir = config.cache_dir.clone();
+    let max_concurrent = config.default_concurrent_downloads.max(1);
+
+    let mgr_client = HfClient::new(hf_bin).with_cache_dir(cache_dir);
+    let mgr = DownloadManager::new(mgr_client, max_concurrent);
+    let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(AppState::new(config), mgr)));
+
+    let app = adw::Application::new(
+        Some("com.uncleandyv.hfgui"),
+        gio::ApplicationFlags::empty(),
+    );
+
+    let ctx_for_activate = ctx.clone();
+    let window_built = Rc::new(Cell::new(false));
+    let window_built_for_activate = window_built.clone();
+    app.connect_activate(move |app| {
+        if window_built_for_activate.get() {
+            return;
+        }
+        window_built_for_activate.set(true);
+        build_window(app, &ctx_for_activate);
+    });
+
+    let code = app.run();
+    std::process::exit(code.get() as i32);
+}
+
+/// Построить окно и все страницы, привязать обработчики.
+fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let window = adw::ApplicationWindow::new(app);
+    window.set_title(Some("HF GUI"));
+    window.set_default_size(1100, 700);
+    window.set_resizable(true);
+
+    let stack = Stack::new();
+    stack.set_hexpand(true);
+    stack.set_vexpand(true);
+
+    let sidebar_bar = sidebar::build(&stack);
+
+    let headerbar = adw::HeaderBar::new();
+    headerbar.set_title_widget(Some(&gtk4::Label::new(Some("HF GUI"))));
+
+    let (status_box, status_labels) = status_bar::build();
+
+    let (search_root, search_w) = search_page::build();
+    let (catalog_root, catalog_w) = catalog_page::build();
+    let (downloads_root, downloads_w) = downloads_page::build();
+    let (settings_root, settings_w) = settings_page::build();
+
+    stack.add_named(&search_root, Some("search"));
+    stack.add_named(&catalog_root, Some("catalog"));
+    stack.add_named(&downloads_root, Some("downloads"));
+    stack.add_named(&settings_root, Some("settings"));
+    stack.set_visible_child_name("search");
+
+    let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    main_col.append(&headerbar);
+    main_col.append(&stack);
+    main_col.append(&status_box);
+    main_col.set_hexpand(true);
+    main_col.set_vexpand(true);
+
+    let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    root.append(&sidebar_bar);
+    root.append(&main_col);
+    root.set_vexpand(true);
+
+    window.set_content(Some(&root));
+
+    let ui = Rc::new(std::cell::RefCell::new(Ui {
+        window: window.clone(),
+        search: search_w,
+        catalog: catalog_w,
+        downloads: downloads_w,
+        settings: settings_w,
+        status_labels: status_labels.clone(),
+        catalog_entries: std::cell::RefCell::new(Vec::new()),
+        search_debounce: Rc::new(Cell::new(0)),
+        spin_programmatic: Rc::new(Cell::new(false)),
+        last_downloads_render: std::cell::RefCell::new(None),
+        downloads_dirty: false,
+    }));
+
+    wire_sidebar_stack(&stack, ui.clone(), ctx.clone());
+    wire_search(&stack, ui.clone(), ctx.clone());
+    wire_catalog(&ui.clone(), &ctx.clone());
+    wire_downloads(&ui.clone(), &ctx.clone());
+    wire_settings(&ui.clone(), &ctx.clone());
+
+    fill_settings(&ui, ctx);
+
+    // Начальные проверки окружения в фоне.
+    spawn_hf_detection(ctx.clone());
+    spawn_catalog_refresh(ctx.clone());
+
+    // Цикл обновления.
+    let ctx_tick = ctx.clone();
+    let ui_tick = ui.clone();
+    let stack_tick = stack.clone();
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        tick(&ctx_tick, &ui_tick, &stack_tick);
+        glib::ControlFlow::Continue
+    });
+
+    window.present();
+}
+
+/// Перерисовывать видимую страницу при переключении вкладок.
+fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_c = ui.clone();
+    let ctx_c = ctx.clone();
+    stack.connect_visible_child_name_notify(move |stack| {
+        let child = stack.visible_child_name().map(|n| n.to_string()).unwrap_or_default();
+        match child.as_str() {
+            "search" => {
+                // ничего: результаты уже нарисованы
+            }
+            "catalog" => {
+                render_catalog_filtered(&ui_c, &ctx_c);
+            }
+            "downloads" => {
+                render_downloads(&ctx_c, &ui_c);
+            }
+            "settings" => {
+                fill_settings(&ui_c, &ctx_c);
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Обработчики страницы поиска.
+fn wire_search(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std::cell::RefCell<AppCtx>>) {
+    // Кнопка «Найти» и Enter в поле.
+    let ui_btn = ui.clone();
+    let ctx_btn = ctx.clone();
+    let stack_btn = stack.clone();
+    ui.borrow().search.search_btn.connect_clicked(move |_| {
+        do_search(&ctx_btn, &ui_btn, &stack_btn);
+    });
+
+    let ui_act = ui.clone();
+    let ctx_act = ctx.clone();
+    let stack_act = stack.clone();
+    ui.borrow().search.entry.connect_activate(move |_| {
+        do_search(&ctx_act, &ui_act, &stack_act);
+    });
+
+    // Дебаунс поиска при наборе: 300 мс после паузы.
+    let ui_deb = ui.clone();
+    let ctx_deb = ctx.clone();
+    let stack_deb = stack.clone();
+    ui.borrow().search.entry.connect_changed(move |_| {
+        let gen = {
+            let g = ui_deb.borrow().search_debounce.clone();
+            let g = g;
+            let v = g.get() + 1;
+            g.set(v);
+            v
+        };
+        let g_check = ui_deb.borrow().search_debounce.clone();
+        let ctx_t = ctx_deb.clone();
+        let ui_t = ui_deb.clone();
+        let stack_t = stack_deb.clone();
+        glib::timeout_add_local(Duration::from_millis(300), move || {
+            if g_check.get() == gen {
+                do_search(&ctx_t, &ui_t, &stack_t);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}
+
+/// Обработчики страницы каталога.
+fn wire_catalog(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // Фильтр (живой, без поиска hf).
+    let ui_f = ui.clone();
+    let ctx_f = ctx.clone();
+    ui.borrow().catalog.filter.connect_changed(move |_| {
+        render_catalog_filtered(&ui_f, &ctx_f);
+    });
+
+    // Ручная кнопка «Обновить».
+    let ctx_r = ctx.clone();
+    ui.borrow().catalog.refresh_btn.connect_clicked(move |_| {
+        spawn_catalog_refresh(ctx_r.clone());
+    });
+}
+
+/// Обработчики страницы загрузок.
+fn wire_downloads(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_c = ui.clone();
+    let ctx_c = ctx.clone();
+    ui.borrow().downloads.clear_btn.connect_clicked(move |_| {
+        ctx_c.borrow_mut().download_manager.clear_finished();
+        ui_c.borrow_mut().downloads_dirty = true;
+        render_downloads(&ctx_c, &ui_c);
+    });
+}
+
+/// Обработчики страницы настроек.
+fn wire_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // Строллбар параллельных загрузок.
+    let ui_s = ui.clone();
+    let ctx_s = ctx.clone();
+    let spin = ui.borrow().settings.concurrency_spin.clone();
+    let guard = ui.borrow().spin_programmatic.clone();
+    spin.connect_value_changed(move |spin| {
+        if guard.get() {
+            return;
+        }
+        let n = (spin.value().round() as i32).clamp(1, 3) as u32;
+        let mut cfg = ctx_s.borrow().state.config.clone();
+        cfg.default_concurrent_downloads = n;
+        ctx_s.borrow_mut().state.config = cfg;
+        apply_config(&ui_s, &ctx_s);
+    });
+
+    // Кнопка выбора каталога.
+    let ui_b = ui.clone();
+    let ctx_b = ctx.clone();
+    let window = ui.borrow().window.clone();
+    ui.borrow().settings.choose_btn.connect_clicked(move |_| {
+        let dialog = gtk4::FileDialog::new();
+        let ui_d = ui_b.clone();
+        let ctx_d = ctx_b.clone();
+        let window_d = window.clone();
+        dialog.select_folder(Some(&window_d), None::<&gtk4::gio::Cancellable>, move |result| {
+            if let Ok(file) = result {
+                if let Some(path) = file.path() {
+                    apply_cache_dir(&ui_d, &ctx_d, path);
+                }
+            }
+        });
+    });
+
+    // Кнопка сброса каталога к стандартному.
+    let ui_rs = ui.clone();
+    let ctx_rs = ctx.clone();
+    ui.borrow().settings.reset_btn.connect_clicked(move |_| {
+        let mut cfg = ctx_rs.borrow().state.config.clone();
+        cfg.cache_dir = None;
+        ctx_rs.borrow_mut().state.config = cfg;
+        apply_config(&ui_rs, &ctx_rs);
+        fill_settings(&ui_rs, &ctx_rs);
+        spawn_catalog_refresh(ctx_rs.clone());
+    });
+}
+
+// ---------- helpers ----------
+
+/// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
+fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, stack: &Stack) {
+    let query = {
+        let w = ui.borrow();
+        w.search.entry.text().trim().to_string()
+    };
+    if query.is_empty() {
+        return;
+    }
+
+    // Сохранить последний запрос.
+    {
+        let mut cfg = ctx.borrow().state.config.clone();
+        cfg.last_search_query = Some(query.clone());
+        ctx.borrow_mut().state.config = cfg.clone();
+        let _ = cfg.save(&Config::config_path());
+    }
+
+    let token = ctx.borrow_mut().next_search_id();
+
+    // Отменить предыдущий поиск.
+    if let Some(c) = ctx.borrow_mut().current_search_cancel.take() {
+        c.store(true, Ordering::SeqCst);
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    ctx.borrow_mut().current_search_cancel = Some(cancel.clone());
+
+    {
+        let w = ui.borrow();
+        w.search.spinner.start();
+        w.search.status.set_text("Поиск…");
+        search_page::clear_list(&w.search);
+    }
+
+    let cache_dir = ctx.borrow().state.effective_cache_dir();
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    let q = query.clone();
+    std::thread::spawn(move || {
+        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
+        let result = client.search_models_cancellable(&q, 20, cancel);
+        let _ = evt_tx.send(UiEvent::SearchDone(token, result.map_err(|e| e.to_string())));
+    });
+
+    // ensure the search page is visible
+    stack.set_visible_child_name("search");
+}
+
+/// Кнопка «Скачать» в результатах поиска.
+fn on_download_clicked(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    stack: &Stack,
+    repo_id: &str,
+) {
+    let _ = ctx.borrow_mut().download_manager.add(repo_id.to_string());
+    ui.borrow_mut().downloads_dirty = true;
+    stack.set_visible_child_name("downloads");
+}
+
+/// Обработать событие из очередей воркеров.
+fn handle_ui_event(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    stack: &Stack,
+    ev: UiEvent,
+) {
+    match ev {
+        UiEvent::HfStatusDetected(s) => {
+            ctx.borrow_mut().state.hf_status = s;
+        }
+        UiEvent::AuthChanged(s) => {
+            ctx.borrow_mut().state.auth = s;
+        }
+        UiEvent::SearchDone(token, result) => {
+            // Пометить текущий поиск как завершённый.
+            let is_current = {
+                let mut c = ctx.borrow_mut();
+                if c.search_id == token {
+                    c.current_search_cancel = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !is_current {
+                return; // устаревший ответ
+            }
+            {
+                let w = ui.borrow();
+                w.search.spinner.stop();
+            }
+            match &result {
+                Ok(models) => {
+                    let status = format!("Найдено: {}", models.len());
+                    let ctx_c = ctx.clone();
+                    let stack_c = stack.clone();
+                    let ui_c = ui.clone();
+                    search_page::render_results(&ui.borrow().search, &status, models, move |repo_id| {
+                        on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
+                    });
+                }
+                Err(e) => {
+                    {
+                        let w = ui.borrow();
+                        search_page::clear_list(&w.search);
+                        w.search.status.set_text(&format!("Ошибка: {e}"));
+                    }
+                }
+            }
+        }
+        UiEvent::CacheListDone(result) => {
+            match &result {
+                Ok(entries) => {
+                    *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
+                    render_catalog_filtered(ui, ctx);
+                }
+                Err(e) => {
+                    // Не терять последний известный список — просто показать ошибку;
+                    // строки списка остаются как были.
+                    let w = ui.borrow();
+                    w.catalog.status.set_text(&format!("Ошибка: {e}"));
+                }
+            }
+        }
+        UiEvent::CacheRerender => {
+            // Успех удаления: запрашиваем свежий список.
+            spawn_catalog_refresh(ctx.clone());
+        }
+        UiEvent::SearchStarted(_, _) => {}
+        UiEvent::DownloadEvent(_) => {}
+    }
+}
+
+/// Главный тик: раздача событий, опрос загрузок, перерисовка.
+fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, stack: &Stack) {
+    // 1. Раздать события воркеров.
+    loop {
+        let ev = match ctx.borrow().evt_rx.try_recv() {
+            Ok(e) => e,
+            Err(_) => break,
+        };
+        handle_ui_event(ctx, ui, stack, ev);
+    }
+
+    // 2. Опросить загрузки.
+    let mut downloads_changed = false;
+    {
+        let mut c = ctx.borrow_mut();
+        let before = c.download_manager.history().len();
+        c.download_manager.poll(None);
+        let after = c.download_manager.history().len();
+        if after > before {
+            c.need_catalog_refresh = true;
+            downloads_changed = true;
+        }
+    }
+
+    // 3. Статус-бар.
+    status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
+
+    // 4. Перерисовать загрузки, если активны или изменены.
+    let (running, queued) = {
+        let mgr = &ctx.borrow().download_manager;
+        (mgr.running_len(), mgr.queued_len())
+    };
+    let dirty = ui.borrow().downloads_dirty;
+    let last_render = {
+        let r = ui.borrow();
+        let x = r.last_downloads_render.borrow().clone().unwrap_or(Instant::now() - Duration::from_secs(60));
+        x
+    };
+    let should_render = running > 0 || queued > 0 || dirty || downloads_changed;
+    if should_render && last_render.elapsed() >= Duration::from_millis(200) {
+        render_downloads(ctx, ui);
+        {
+            let mut r = ui.borrow_mut();
+            *r.last_downloads_render.borrow_mut() = Some(Instant::now());
+            r.downloads_dirty = false;
+        }
+    }
+
+    // 5. Перезапросить каталог (завершение загрузки / удаление).
+    if ctx.borrow().need_catalog_refresh {
+        ctx.borrow_mut().need_catalog_refresh = false;
+        spawn_catalog_refresh(ctx.clone());
+    }
+}
+
+/// Перерисовать список каталога с учётом фильтра.
+fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let w = ui.borrow();
+    let filter = w.catalog.filter.text().to_lowercase();
+    let all = w.catalog_entries.borrow();
+    let filtered: Vec<CacheEntry> = all
+        .iter()
+        .filter(|e| filter.is_empty() || e.id.to_lowercase().contains(&filter))
+        .cloned()
+        .collect();
+    let total = all.len();
+    let status = if total == 0 {
+        "Кэш пуст".to_string()
+    } else {
+        format!("В кэше: {} (показано: {})", total, filtered.len())
+    };
+    let ctx_c = ctx.clone();
+    let window = w.window.clone();
+    catalog_page::render_entries(&w.catalog, &status, &filtered, move |id: &str| {
+        confirm_delete_cache(&ctx_c, &window, id);
+    });
+}
+
+/// Отрисовать список загрузок с текущим состоянием.
+fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>) {
+    let w = ui.borrow();
+    let tasks: Vec<DownloadTask> = {
+        let mgr = &ctx.borrow().download_manager;
+        let mut t = Vec::new();
+        t.extend(mgr.running_tasks().cloned());
+        t.extend(mgr.queued_tasks().iter().cloned());
+        t.extend(mgr.history().iter().rev().take(50).cloned());
+        t
+    };
+    let (running, queued, history_len) = {
+        let mgr = &ctx.borrow().download_manager;
+        (mgr.running_len(), mgr.queued_len(), mgr.history().len())
+    };
+    let status = format!(
+        "Активных: {} • В очереди: {} • Завершено: {}",
+        running, queued, history_len
+    );
+    let ctx_c = ctx.clone();
+    let ui_c = ui.clone();
+    downloads_page::render_tasks(&w.downloads, &status, &tasks, move |task_id: &str| {
+        on_cancel_clicked(&ctx_c, &ui_c, task_id);
+    });
+}
+
+/// Диалог подтверждения удаления модели из кэша.
+fn confirm_delete_cache(ctx: &Rc<std::cell::RefCell<AppCtx>>, window: &adw::ApplicationWindow, repo_id: &str) {
+    let repo = repo_id.to_string();
+    let dialog = gtk4::AlertDialog::builder()
+        .message(format!("Удалить «{repo}»?"))
+        .detail("Файлы будут удалены из локального кэша. Операцию нельзя отменить.")
+        .buttons(["Отмена", "Удалить"])
+        .cancel_button(0)
+        .default_button(1)
+        .build();
+    let ctx_c = ctx.clone();
+    dialog.choose(Some(window), None::<&gtk4::gio::Cancellable>, move |result| {
+        if let Ok(1) = result {
+            spawn_cache_rm(ctx_c, repo);
+        }
+    });
+}
+
+/// Кнопка отмены загрузки.
+fn on_cancel_clicked(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    task_id: &str,
+) {
+    let _ = ctx.borrow_mut().download_manager.cancel(task_id);
+    ui.borrow_mut().downloads_dirty = true;
+    render_downloads(ctx, ui);
+}
+
+// ---------- фоновые задачи ----------
+
+/// Определить hf и авторизацию в фоне.
+fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
+    let cache_dir = ctx.borrow().state.effective_cache_dir();
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
+        let status = match client.version() {
+            Ok(v) => {
+                match client.whoami() {
+                    Ok(Some(user)) => {
+                        let _ = evt_tx.send(UiEvent::AuthChanged(AuthState::Authenticated(user)));
+                    }
+                    Ok(None) => {
+                        let _ = evt_tx.send(UiEvent::AuthChanged(AuthState::NotAuthenticated));
+                    }
+                    Err(_) => {
+                        let _ = evt_tx.send(UiEvent::AuthChanged(AuthState::Error(
+                            "auth check failed".to_string(),
+                        )));
+                    }
+                }
+                HfStatus::Found { version: v }
+            }
+            Err(HfError::Spawn(_)) => HfStatus::Missing,
+            Err(e) => HfStatus::Error(e.to_string()),
+        };
+        let _ = evt_tx.send(UiEvent::HfStatusDetected(status));
+    });
+}
+
+/// Запросить список кэша в фоне.
+fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
+    let cache_dir = ctx.borrow().state.effective_cache_dir();
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
+        let result = client.cache_list().map_err(|e| e.to_string());
+        let _ = evt_tx.send(UiEvent::CacheListDone(result));
+    });
+}
+
+/// Удалить модель из кэша в фоне.
+fn spawn_cache_rm(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
+    let cache_dir = ctx.borrow().state.effective_cache_dir();
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let client = HfClient::new(PathBuf::from("hf")).with_cache_dir(cache_dir);
+        match client.cache_rm(&repo_id) {
+            Ok(()) => {
+                let _ = evt_tx.send(UiEvent::CacheRerender);
+            }
+            Err(e) => {
+                let _ = evt_tx.send(UiEvent::CacheListDone(Err(format!("ошибка удаления: {e}"))));
+            }
+        }
+    });
+}
+
+/// Применить текущую конфигурацию: сохранить, обновить менеджера, статус-бар.
+fn apply_config(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    {
+        let cfg = ctx.borrow().state.config.clone();
+        let _ = cfg.save(&Config::config_path());
+        ctx.borrow_mut().download_manager.set_max_concurrent(cfg.default_concurrent_downloads);
+        ctx.borrow_mut().download_manager.set_cache_dir(cfg.cache_dir.clone());
+        ctx.borrow_mut().state.cache_dir = cfg.cache_dir.clone();
+    }
+    status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
+}
+
+/// Установить каталог по выбору пользователя, с валидацией.
+fn apply_cache_dir(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>, path: PathBuf) {
+    match config::validate_cache_dir(&path) {
+        Ok(()) => {
+            let mut cfg = ctx.borrow().state.config.clone();
+            cfg.cache_dir = Some(path.clone());
+            ctx.borrow_mut().state.config = cfg;
+            apply_config(ui, ctx);
+            {
+                let w = ui.borrow();
+                settings_page::update_dir(&w.settings, Some(&path), None);
+            }
+            spawn_catalog_refresh(ctx.clone());
+        }
+        Err(e) => {
+            // Не менять каталог — показать ошибку валидации
+            let w = ui.borrow();
+            w.settings.dir_entry.set_text(&path.to_string_lossy());
+            w.settings.dir_info.set_text(&format!("Каталог недействителен: {e}"));
+        }
+    }
+}
+
+/// Заполнить страницу настроек текущими значениями.
+fn fill_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let w = ui.borrow();
+    let cfg = ctx.borrow().state.config.clone();
+    settings_page::update_dir(&w.settings, cfg.cache_dir.as_deref(), None);
+    let guard = w.spin_programmatic.clone();
+    guard.set(true);
+    w.settings.concurrency_spin.set_value(cfg.default_concurrent_downloads as f64);
+    guard.set(false);
+}

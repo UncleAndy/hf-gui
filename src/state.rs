@@ -1,0 +1,147 @@
+//! Общее состояние приложения.
+
+use crate::config::Config;
+use crate::downloads::DownloadManager;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// Статус обнаружения `hf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HfStatus {
+    Missing,
+    Found { version: String },
+    Error(String),
+    Unknown,
+}
+
+impl Default for HfStatus {
+    fn default() -> Self {
+        HfStatus::Unknown
+    }
+}
+
+/// Состояние авторизации.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthState {
+    Unknown,
+    Authenticated(String),
+    NotAuthenticated,
+    Error(String),
+}
+
+impl Default for AuthState {
+    fn default() -> Self {
+        AuthState::Unknown
+    }
+}
+
+/// Состояние самого приложения: конфиг, статус hf, авторизация, очередь загрузок.
+#[derive(Debug, Clone, Default)]
+pub struct AppState {
+    pub hf_status: HfStatus,
+    pub auth: AuthState,
+    pub config: Config,
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        let cache_dir = config.cache_dir.clone();
+        Self {
+            hf_status: HfStatus::Unknown,
+            auth: AuthState::Unknown,
+            config,
+            cache_dir,
+        }
+    }
+
+    pub fn effective_cache_dir(&self) -> Option<PathBuf> {
+        self.config.cache_dir.clone()
+    }
+
+    pub fn set_config(&mut self, config: Config) {
+        self.cache_dir = config.cache_dir.clone();
+        self.config = config;
+    }
+
+    pub fn set_hf_status(&mut self, hf_status: HfStatus) {
+        self.hf_status = hf_status;
+    }
+
+    pub fn set_auth(&mut self, auth: AuthState) {
+        self.auth = auth;
+    }
+}
+
+/// События, доставляемые из воркеров в GTK-поток.
+#[derive(Debug, Clone)]
+pub enum UiEvent {
+    HfStatusDetected(HfStatus),
+    AuthChanged(AuthState),
+    SearchStarted(u64, String),
+    SearchDone(u64, Result<Vec<crate::cli::models::ModelInfo>, String>),
+    CacheListDone(Result<Vec<crate::cli::models::CacheEntry>, String>),
+    DownloadEvent(crate::downloads::ManagerEvent),
+    /// Принудительный перезапуск списка кэша (например, после удаления модели).
+    CacheRerender,
+}
+
+/// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.
+pub struct AppCtx {
+    pub state: AppState,
+    pub download_manager: DownloadManager,
+    pub evt_tx: mpsc::Sender<UiEvent>,
+    pub evt_rx: mpsc::Receiver<UiEvent>,
+    pub search_id: u64,
+    pub current_search_cancel: Option<Arc<AtomicBool>>,
+    pub need_catalog_refresh: bool,
+}
+
+impl AppCtx {
+    pub fn new(state: AppState, download_manager: DownloadManager) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            state,
+            download_manager,
+            evt_tx: tx,
+            evt_rx: rx,
+            search_id: 0,
+            current_search_cancel: None,
+            need_catalog_refresh: false,
+        }
+    }
+
+    pub fn next_search_id(&mut self) -> u64 {
+        self.search_id += 1;
+        self.search_id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_state_defaults_to_unknown() {
+        let s = AppState::new(Config::default());
+        assert_eq!(s.hf_status, HfStatus::Unknown);
+        assert_eq!(s.auth, AuthState::Unknown);
+        assert!(s.cache_dir.is_none());
+        assert_eq!(s.config.default_concurrent_downloads, 1);
+    }
+
+    #[test]
+    fn effective_cache_dir_none_means_default() {
+        let cfg = Config::default();
+        let s = AppState::new(cfg.clone());
+        assert_eq!(s.effective_cache_dir(), None);
+
+        let mut cfg = Config::default();
+        cfg.cache_dir = Some(PathBuf::from("/tmp/x"));
+        let mut s = AppState::new(cfg.clone());
+        s.set_config(cfg.clone());
+        assert_eq!(s.effective_cache_dir(), Some(PathBuf::from("/tmp/x")));
+    }
+}
