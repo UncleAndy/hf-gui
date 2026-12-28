@@ -187,6 +187,48 @@ impl HfClient {
         parse_repo_total_size(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
+    /// Скачать README.md модели во временный каталог и вернуть его текст.
+    pub fn fetch_readme(&self, repo_id: &str) -> Result<String, HfError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("hf-gui-readme-{}-{nanos}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&tmp) {
+            return Err(HfError::BadOutput(format!(
+                "не удалось создать временный каталог: {e}"
+            )));
+        }
+        let mut cmd = self.cmd();
+        cmd.arg("download").arg(repo_id).arg("README.md");
+        cmd.arg("--local-dir").arg(&tmp).arg("--quiet");
+        let out = capture(cmd, Duration::from_secs(60));
+        let result = match out {
+            Ok(o) if o.code == 0 => match std::fs::read_to_string(tmp.join("README.md")) {
+                Ok(text) => Ok(text),
+                Err(e) => Err(HfError::BadOutput(format!("README.md не скачан: {e}"))),
+            },
+            Ok(o) => {
+                let msg = o
+                    .stderr
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                Err(HfError::BadOutput(if msg.is_empty() {
+                    format!("hf завершился с кодом {}", o.code)
+                } else {
+                    msg
+                }))
+            }
+            Err(e) => Err(HfError::from(e)),
+        };
+        let _ = std::fs::remove_dir_all(&tmp);
+        result
+    }
+
     /// Запустить `hf download <id> --local-dir <корень>/<автор>/<модель>`
     /// и стримить строки stderr (tqdm-прогресс).
     ///
@@ -364,6 +406,24 @@ mod tests {
         );
         assert!(!recorded.contains("--quiet"), "quiet глушит прогресс: {recorded}");
         assert!(recorded.contains("ENV:-1:0:1"), "прогресс-переменные: {recorded}");
+    }
+
+    #[test]
+    fn fetch_readme_downloads_into_local_dir_and_reads_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let script = "#!/run/current-system/sw/bin/bash\ndir=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--local-dir\" ]; then shift; dir=\"$1\"; fi\n  shift\ndone\nmkdir -p \"$dir\"\nprintf '# Hello\\n\\nworld\\n' > \"$dir/README.md\"\n";
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let text = client.fetch_readme("org/model").unwrap();
+        assert_eq!(text, "# Hello\n\nworld\n");
     }
 
     #[test]

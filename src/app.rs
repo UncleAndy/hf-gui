@@ -23,7 +23,7 @@ use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent};
 use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, search_page, settings_page, sidebar, token_dialog};
+use crate::ui::{catalog_page, downloads_page, readme_view, search_page, settings_page, sidebar, token_dialog};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -442,9 +442,18 @@ fn handle_ui_event(
                     let ctx_c = ctx.clone();
                     let stack_c = stack.clone();
                     let ui_c = ui.clone();
-                    search_page::render_results(&ui.borrow().search, &status, models, move |repo_id| {
-                        on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
-                    });
+                    let ctx_o = ctx.clone();
+                    search_page::render_results(
+                        &ui.borrow().search,
+                        &status,
+                        models,
+                        move |repo_id| {
+                            on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
+                        },
+                        move |repo_id| {
+                            spawn_readme(ctx_o.clone(), repo_id.to_string());
+                        },
+                    );
                 }
                 Err(e) => {
                     log::op("SEARCH", &format!("ошибка: {e}"));
@@ -482,6 +491,24 @@ fn handle_ui_event(
             ctx.borrow_mut().download_manager.set_paused(items);
             ui.borrow_mut().downloads_dirty = true;
         }
+        UiEvent::ReadmeLoaded(repo_id, result) => match result {
+            Ok(md) => {
+                log::op("README", &format!("показан: {repo_id} ({} символов)", md.len()));
+                let markup = crate::md::markdown_to_pango(&md);
+                let window = ui.borrow().window.clone();
+                readme_view::show(&window, &repo_id, &markup);
+            }
+            Err(e) => {
+                log::op("README", &format!("ошибка: {repo_id} — {e}"));
+                let window = ui.borrow().window.clone();
+                let dialog = gtk4::AlertDialog::builder()
+                    .message(format!("README для «{repo_id}» недоступен"))
+                    .detail(e)
+                    .buttons(["ОК"])
+                    .build();
+                dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, |_| {});
+            }
+        },
         UiEvent::SearchStarted(_, _) => {}
         // События менеджера обрабатываются синхронно в tick — этот arm не используется.
         UiEvent::DownloadEvent(_) => {}
@@ -643,9 +670,18 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
     };
     let ctx_c = ctx.clone();
     let window = w.window.clone();
-    catalog_page::render_entries(&w.catalog, &status, &filtered, move |id: &str| {
-        confirm_delete_cache(&ctx_c, &window, id);
-    });
+    let ctx_o = ctx.clone();
+    catalog_page::render_entries(
+        &w.catalog,
+        &status,
+        &filtered,
+        move |id: &str| {
+            confirm_delete_cache(&ctx_c, &window, id);
+        },
+        move |id: &str| {
+            spawn_readme(ctx_o.clone(), id.to_string());
+        },
+    );
 }
 
 /// Отрисовать список загрузок с текущим состоянием.
@@ -677,6 +713,7 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
     let ui_t = ui.clone();
     let ctx_d = ctx.clone();
     let ui_d = ui.clone();
+    let ctx_o = ctx.clone();
     let window = w.window.clone();
     downloads_page::render_tasks(
         &w.downloads,
@@ -687,6 +724,9 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
         },
         move |task_id: &str| {
             confirm_delete_download(&ctx_d, &window, &ui_d, task_id);
+        },
+        move |repo_id: &str| {
+            spawn_readme(ctx_o.clone(), repo_id.to_string());
         },
     );
 }
@@ -853,6 +893,17 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
             Err(e) => HfStatus::Error(e.to_string()),
         };
         let _ = evt_tx.send(UiEvent::HfStatusDetected(status));
+    });
+}
+
+/// Загрузить README модели в фоне и показать окно с форматированным текстом.
+fn spawn_readme(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
+    log::op("README", &format!("запрос: {repo_id}"));
+    std::thread::spawn(move || {
+        let result = client.fetch_readme(&repo_id).map_err(|e| e.to_string());
+        let _ = evt_tx.send(UiEvent::ReadmeLoaded(repo_id, result));
     });
 }
 

@@ -63,7 +63,7 @@ pub fn build() -> (Box, SearchWidgets) {
 }
 
 /// Отрисовать результаты поиска. callback(repo_id) — вызывается по клику "Скачать".
-pub fn render_results<F>(widgets: &SearchWidgets, status: &str, models: &[crate::cli::models::ModelInfo], on_download: F) where F: Fn(&str) + Clone + 'static {
+pub fn render_results<F, O>(widgets: &SearchWidgets, status: &str, models: &[crate::cli::models::ModelInfo], on_download: F, on_open: O) where F: Fn(&str) + Clone + 'static, O: Fn(&str) + Clone + 'static {
     clear_list(widgets);
     widgets.status.set_text(status);
     for m in models {
@@ -107,6 +107,12 @@ pub fn render_results<F>(widgets: &SearchWidgets, status: &str, models: &[crate:
             texts.append(&meta_label);
         }
         row.append(&texts);
+        // Двойной щелчок по названию — окно с README модели.
+        {
+            let on_open_row = on_open.clone();
+            let open_id = m.id.clone();
+            super::on_double_click(&texts, move || on_open_row(&open_id));
+        }
 
         // кнопка «Скачать»
         let dl = Button::new();

@@ -43,15 +43,17 @@ pub fn build() -> (Box, DownloadsWidgets) {
 
 /// Отрисовать все задачи. on_toggle(task_id) — кнопка «Запустить»/«Пауза»,
 /// on_delete(task_id) — кнопка «Удалить» (подтверждение — в приложении).
-pub fn render_tasks<T, D>(
+pub fn render_tasks<T, D, O>(
     widgets: &DownloadsWidgets,
     status: &str,
     tasks: &[DownloadTask],
     on_toggle: T,
     on_delete: D,
+    on_open: O,
 ) where
     T: Fn(&str) + Clone + 'static,
     D: Fn(&str) + Clone + 'static,
+    O: Fn(&str) + Clone + 'static,
 {
     clear_list(widgets);
     widgets.status.set_text(status);
@@ -141,6 +143,12 @@ pub fn render_tasks<T, D>(
             err_label.add_css_class("hf-gui-row-meta");
             err_label.set_wrap(true);
             content.append(&err_label);
+        }
+        // Двойной щелчок по содержимому строки — окно с README модели.
+        {
+            let on_open_row = on_open.clone();
+            let open_id = t.repo_id.clone();
+            super::on_double_click(&content, move || on_open_row(&open_id));
         }
         outer.append(&content);
 

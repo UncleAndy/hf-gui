@@ -96,6 +96,8 @@ pub enum UiEvent {
     CacheRerender,
     /// Скан каталога: недокачанные модели (repo_id, прогресс в процентах).
     PartialFound(Vec<(String, Option<f64>)>),
+    /// README модели загружен: (repo_id, markdown или текст ошибки).
+    ReadmeLoaded(String, Result<String, String>),
 }
 
 /// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.

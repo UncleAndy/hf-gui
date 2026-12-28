@@ -48,9 +48,10 @@ pub fn build() -> (Box, CatalogWidgets) {
 }
 
 /// Отрисовать записи кэша. callback(id) — удаление.
-pub fn render_entries<F>(widgets: &CatalogWidgets, status: &str, entries: &[crate::cli::models::CacheEntry], on_delete: F)
+pub fn render_entries<F, O>(widgets: &CatalogWidgets, status: &str, entries: &[crate::cli::models::CacheEntry], on_delete: F, on_open: O)
 where
     F: Fn(&str) + Clone + 'static,
+    O: Fn(&str) + Clone + 'static,
 {
     clear_list(widgets);
     widgets.status.set_text(status);
@@ -90,6 +91,10 @@ where
             texts.append(&meta_label);
         }
         row.append(&texts);
+        // Двойной щелчок по названию — окно с README модели.
+        let on_open_row = on_open.clone();
+        let open_id = e.id.clone();
+        super::on_double_click(&texts, move || on_open_row(&open_id));
 
         let del = Button::new();
         del.set_label("Удалить");
