@@ -10,6 +10,7 @@ pub mod sidebar;
 pub mod status_bar;
 pub mod subdir_dialog;
 pub mod token_dialog;
+pub mod uploads_page;
 
 use gtk4::prelude::*;
 

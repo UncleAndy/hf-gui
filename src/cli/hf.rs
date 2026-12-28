@@ -66,6 +66,24 @@ pub struct DownloadOptions {
     pub max_workers: Option<u32>,
 }
 
+/// Options for `hf upload` / `hf upload-large-folder`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadOptions {
+    pub repo_type: String,
+    pub revision: Option<String>,
+    pub private: bool,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub delete: Vec<String>,
+    pub commit_message: Option<String>,
+    pub commit_description: Option<String>,
+    pub create_pr: bool,
+    pub every: Option<String>,
+    pub num_workers: Option<u32>,
+    pub no_report: bool,
+    pub no_bars: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct HfClient {
     hf_bin: PathBuf,
@@ -206,6 +224,101 @@ impl HfClient {
             .and_then(|x| x.as_str())
             .map(|s| s.to_string());
         Ok(name)
+    }
+
+    fn apply_upload_common(&self, cmd: &mut Command, opts: &UploadOptions) {
+        let repo_type = opts.repo_type.trim();
+        if !repo_type.is_empty() {
+            cmd.arg("--type").arg(repo_type);
+        }
+        if let Some(rev) = opts.revision.as_deref() {
+            if !rev.trim().is_empty() {
+                cmd.arg("--revision").arg(rev.trim());
+            }
+        }
+        if opts.private {
+            cmd.arg("--private");
+        }
+        for pat in &opts.include {
+            let p = pat.trim();
+            if !p.is_empty() {
+                cmd.arg("--include").arg(p);
+            }
+        }
+        for pat in &opts.exclude {
+            let p = pat.trim();
+            if !p.is_empty() {
+                cmd.arg("--exclude").arg(p);
+            }
+        }
+    }
+
+    /// Run `hf upload` (single commit) and stream stderr.
+    pub fn spawn_upload(
+        &self,
+        repo_id: &str,
+        local_path: &std::path::Path,
+        path_in_repo: Option<&str>,
+        opts: &UploadOptions,
+    ) -> Result<SpawnedProcess, HfError> {
+        let mut cmd = self.cmd();
+        cmd.arg("upload").arg(repo_id).arg(local_path);
+        if let Some(p) = path_in_repo.map(str::trim).filter(|p| !p.is_empty()) {
+            cmd.arg(p);
+        }
+        self.apply_upload_common(&mut cmd, opts);
+        for pat in &opts.delete {
+            let p = pat.trim();
+            if !p.is_empty() {
+                cmd.arg("--delete").arg(p);
+            }
+        }
+        if let Some(m) = opts.commit_message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            cmd.arg("--commit-message").arg(m);
+        }
+        if let Some(m) = opts
+            .commit_description
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            cmd.arg("--commit-description").arg(m);
+        }
+        if opts.create_pr {
+            cmd.arg("--create-pr");
+        }
+        if let Some(e) = opts.every.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            cmd.arg("--every").arg(e);
+        }
+        cmd.env("TQDM_POSITION", "-1");
+        cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
+        SpawnedProcess::new(cmd).map_err(HfError::from)
+    }
+
+    /// Run `hf upload-large-folder` (resumable) and stream stderr.
+    pub fn spawn_upload_large_folder(
+        &self,
+        repo_id: &str,
+        local_path: &std::path::Path,
+        opts: &UploadOptions,
+    ) -> Result<SpawnedProcess, HfError> {
+        let mut cmd = self.cmd();
+        cmd.arg("upload-large-folder").arg(repo_id).arg(local_path);
+        self.apply_upload_common(&mut cmd, opts);
+        if let Some(n) = opts.num_workers {
+            if n > 0 {
+                cmd.arg("--num-workers").arg(n.to_string());
+            }
+        }
+        if opts.no_report {
+            cmd.arg("--no-report");
+        }
+        if opts.no_bars {
+            cmd.arg("--no-bars");
+        }
+        cmd.env("TQDM_POSITION", "-1");
+        cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
+        SpawnedProcess::new(cmd).map_err(HfError::from)
     }
 
     /// `hf models ls --search <q> --limit N --json`
@@ -765,5 +878,79 @@ mod tests {
         assert!(recorded.contains("--force-download"), "{recorded}");
         assert!(recorded.contains("--dry-run"), "{recorded}");
         assert!(recorded.contains("--max-workers 4"), "{recorded}");
+    }
+
+    #[test]
+    fn upload_commands_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" >> \"{}\"\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let local = tmp.path().join("file.bin");
+        std::fs::write(&local, b"x").unwrap();
+        let opts = UploadOptions {
+            repo_type: "dataset".into(),
+            revision: Some("dev".into()),
+            private: true,
+            include: vec!["*.json".into()],
+            exclude: vec!["*.bin".into()],
+            delete: vec!["old/*".into()],
+            commit_message: Some("msg".into()),
+            commit_description: Some("desc".into()),
+            create_pr: true,
+            ..UploadOptions::default()
+        };
+        let mut child = client.spawn_upload("org/ds", &local, Some("sub/dir"), &opts).unwrap();
+        let mut tries = 0;
+        while child.try_wait().is_none() && tries < 200 {
+            std::thread::sleep(Duration::from_millis(10));
+            tries += 1;
+        }
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("upload org/ds"), "{recorded}");
+        assert!(recorded.contains("sub/dir"), "{recorded}");
+        assert!(recorded.contains("--type dataset"), "{recorded}");
+        assert!(recorded.contains("--revision dev"), "{recorded}");
+        assert!(recorded.contains("--private"), "{recorded}");
+        assert!(recorded.contains("--include *.json"), "{recorded}");
+        assert!(recorded.contains("--exclude *.bin"), "{recorded}");
+        assert!(recorded.contains("--delete old/*"), "{recorded}");
+        assert!(recorded.contains("--commit-message msg"), "{recorded}");
+        assert!(recorded.contains("--commit-description desc"), "{recorded}");
+        assert!(recorded.contains("--create-pr"), "{recorded}");
+
+        let folder = tmp.path().join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let opts2 = UploadOptions {
+            repo_type: "model".into(),
+            num_workers: Some(8),
+            no_report: true,
+            no_bars: false,
+            ..UploadOptions::default()
+        };
+        let mut child2 = client
+            .spawn_upload_large_folder("org/model", &folder, &opts2)
+            .unwrap();
+        let mut tries = 0;
+        while child2.try_wait().is_none() && tries < 200 {
+            std::thread::sleep(Duration::from_millis(10));
+            tries += 1;
+        }
+        let recorded2 = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded2.contains("upload-large-folder org/model"), "{recorded2}");
+        assert!(recorded2.contains("--num-workers 8"), "{recorded2}");
+        assert!(recorded2.contains("--no-report"), "{recorded2}");
     }
 }

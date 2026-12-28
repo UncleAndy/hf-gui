@@ -109,6 +109,7 @@ pub enum UiEvent {
 pub struct AppCtx {
     pub state: AppState,
     pub download_manager: DownloadManager,
+    pub upload_manager: crate::uploads::UploadManager,
     pub evt_tx: mpsc::Sender<UiEvent>,
     pub evt_rx: mpsc::Receiver<UiEvent>,
     pub search_id: u64,
@@ -120,11 +121,16 @@ pub struct AppCtx {
 }
 
 impl AppCtx {
-    pub fn new(state: AppState, download_manager: DownloadManager) -> Self {
+    pub fn new(
+        state: AppState,
+        download_manager: DownloadManager,
+        upload_manager: crate::uploads::UploadManager,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             state,
             download_manager,
+            upload_manager,
             evt_tx: tx,
             evt_rx: rx,
             search_id: 0,

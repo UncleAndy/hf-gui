@@ -7,6 +7,7 @@ mod md;
 mod state;
 mod storage;
 mod ui;
+mod uploads;
 
 fn main() {
     app::run();

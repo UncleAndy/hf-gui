@@ -23,8 +23,9 @@ use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent, PausedTask};
 use crate::storage::LocalModel;
 use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
+use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, subdir_dialog, token_dialog};
+use crate::ui::{catalog_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, subdir_dialog, token_dialog, uploads_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -34,6 +35,7 @@ struct Ui {
     downloads: downloads_page::DownloadsWidgets,
     settings: settings_page::SettingsWidgets,
     repo: repo_page::RepoWidgets,
+    uploads: uploads_page::UploadsWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
     repo_return_page: Rc<std::cell::RefCell<String>>,
@@ -53,6 +55,8 @@ struct Ui {
     last_downloads_render: std::cell::RefCell<Option<Instant>>,
     /// Естественное требование перерисовать загрузки (кнопки).
     downloads_dirty: bool,
+    uploads_dirty: bool,
+    last_uploads_render: std::cell::RefCell<Option<Instant>>,
 }
 
 /// Точка входа: создать приложение, привязать activate, запустить главный цикл.
@@ -72,7 +76,8 @@ pub fn run() {
     }
 
     let mgr_client = HfClient::new(hf_bin).with_storage_dir(storage_dir).with_hf_token(hf_token.clone());
-    let mut mgr = DownloadManager::new(mgr_client, max_concurrent);
+    let mut mgr = DownloadManager::new(mgr_client.clone(), max_concurrent);
+    let upload_mgr = UploadManager::new(mgr_client);
     // История загрузок переживает перезапуск приложения.
     let history_path = Config::config_path()
         .parent()
@@ -81,7 +86,7 @@ pub fn run() {
     mgr.attach_history_file(history_path);
     let mut state = AppState::new(config);
     state.hf_token = hf_token;
-    let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr)));
+    let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr, upload_mgr)));
     log::op("APP", &format!("запущено, каталог хранения: {}", ctx.borrow().state.effective_storage_dir().display()));
 
     let app = adw::Application::new(
@@ -127,12 +132,14 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (downloads_root, downloads_w) = downloads_page::build();
     let (settings_root, settings_w) = settings_page::build();
     let (repo_root, repo_w) = repo_page::build();
+    let (uploads_root, uploads_w) = uploads_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
     stack.add_named(&downloads_root, Some("downloads"));
     stack.add_named(&settings_root, Some("settings"));
     stack.add_named(&repo_root, Some("repo"));
+    stack.add_named(&uploads_root, Some("uploads"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -165,6 +172,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         downloads: downloads_w,
         settings: settings_w,
         repo: repo_w,
+        uploads: uploads_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
         repo_return_page: Rc::new(std::cell::RefCell::new(String::new())),
@@ -176,6 +184,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         spin_programmatic: Rc::new(Cell::new(false)),
         last_downloads_render: std::cell::RefCell::new(None),
         downloads_dirty: false,
+        uploads_dirty: false,
+        last_uploads_render: std::cell::RefCell::new(None),
     }));
 
     wire_sidebar_stack(&stack, ui.clone(), ctx.clone());
@@ -184,6 +194,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_downloads(&ui.clone(), &ctx.clone());
     wire_settings(&ui.clone(), &ctx.clone());
     wire_repo(&ui.clone(), &ctx.clone());
+    wire_uploads(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -218,6 +229,9 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
             }
             "downloads" => {
                 render_downloads(&ctx_c, &ui_c);
+            }
+            "uploads" => {
+                render_uploads(&ctx_c, &ui_c);
             }
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
@@ -507,6 +521,195 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             ..DownloadOptions::default()
         };
         start_download_flow(&ctx_d, &ui_d, &stack, &repo, opts);
+    });
+}
+
+/// Uploads page handlers.
+fn wire_uploads(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // File picker.
+    {
+        let ui_f = ui.clone();
+        let window = ui.borrow().window.clone();
+        let dialog = gtk4::FileDialog::new();
+        let entry = ui.borrow().uploads.local_path.clone();
+        let ui_cb = ui_f.clone();
+        ui.borrow().uploads.pick_file_btn.connect_clicked(move |_| {
+            let entry_c = entry.clone();
+            let ui_c = ui_cb.clone();
+            dialog.open(
+                Some(&window),
+                None::<&gio::Cancellable>,
+                move |result| {
+                    if let Ok(file) = result {
+                        if let Some(path) = file.path() {
+                            entry_c.set_text(&path.to_string_lossy());
+                            let w = ui_c.borrow();
+                            w.uploads.mode.set_active_id(Some("single"));
+                        }
+                    }
+                },
+            );
+        });
+    }
+    // Folder picker.
+    {
+        let window = ui.borrow().window.clone();
+        let dialog = gtk4::FileDialog::new();
+        let entry = ui.borrow().uploads.local_path.clone();
+        ui.borrow().uploads.pick_folder_btn.connect_clicked(move |_| {
+            let entry_c = entry.clone();
+            let dialog_c = dialog.clone();
+            let window_c = window.clone();
+            let _ = &dialog_c;
+            dialog_c.select_folder(
+                Some(&window_c),
+                None::<&gio::Cancellable>,
+                move |result| {
+                    if let Ok(file) = result {
+                        if let Some(path) = file.path() {
+                            entry_c.set_text(&path.to_string_lossy());
+                        }
+                    }
+                },
+            );
+        });
+    }
+
+    // Enqueue upload.
+    let ui_u = ui.clone();
+    let ctx_u = ctx.clone();
+    ui.borrow().uploads.upload_btn.connect_clicked(move |_| {
+        let data = {
+            let w = ui_u.borrow();
+            let up = &w.uploads;
+            (
+                up.repo_id.text().trim().to_string(),
+                up.repo_type
+                    .active_id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "model".into()),
+                up.mode.active_id().map(|s| s.to_string()).unwrap_or_else(|| "single".into()),
+                up.local_path.text().trim().to_string(),
+                up.path_in_repo.text().trim().to_string(),
+                up.revision.text().trim().to_string(),
+                split_csv(&up.include.text()),
+                split_csv(&up.exclude.text()),
+                split_csv(&up.delete.text()),
+                up.commit_message.text().trim().to_string(),
+                up.commit_description.text().trim().to_string(),
+                up.private_check.is_active(),
+                up.create_pr_check.is_active(),
+                up.workers_spin.value().round() as u32,
+            )
+        };
+        let (
+            repo_id,
+            repo_type,
+            mode_id,
+            local_path,
+            path_in_repo,
+            revision,
+            include,
+            exclude,
+            delete,
+            commit_message,
+            commit_description,
+            private,
+            create_pr,
+            workers,
+        ) = data;
+        if repo_id.is_empty() || local_path.is_empty() {
+            let w = ui_u.borrow();
+            w.uploads
+                .status
+                .set_text("Укажите репозиторий и локальный файл/папку");
+            return;
+        }
+        let mode = if mode_id == "large" {
+            UploadMode::LargeFolder
+        } else {
+            UploadMode::Single
+        };
+        let options = crate::cli::hf::UploadOptions {
+            repo_type: repo_type.clone(),
+            revision: if revision.is_empty() { None } else { Some(revision) },
+            private,
+            include,
+            exclude,
+            delete,
+            commit_message: if commit_message.is_empty() { None } else { Some(commit_message) },
+            commit_description: if commit_description.is_empty() {
+                None
+            } else {
+                Some(commit_description)
+            },
+            create_pr,
+            every: None,
+            num_workers: if workers > 0 { Some(workers) } else { None },
+            no_report: false,
+            no_bars: false,
+        };
+        let result = ctx_u.borrow_mut().upload_manager.add(
+            repo_id.clone(),
+            repo_type,
+            PathBuf::from(local_path),
+            if path_in_repo.is_empty() { None } else { Some(path_in_repo) },
+            mode,
+            options,
+        );
+        match result {
+            Ok(id) => {
+                log::op("UPLOAD", &format!("поставлена из UI: {repo_id} (id={id})"));
+                ui_u.borrow_mut().uploads_dirty = true;
+                render_uploads(&ctx_u, &ui_u);
+            }
+            Err(e) => {
+                ui_u.borrow().uploads.status.set_text(&format!("Ошибка: {e}"));
+            }
+        }
+    });
+}
+
+fn split_csv(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn render_uploads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>) {
+    let w = ui.borrow();
+    let tasks: Vec<UploadTask> = {
+        let mgr = &ctx.borrow().upload_manager;
+        let mut t = Vec::new();
+        if let Some(r) = mgr.running_task() {
+            t.push(r.clone());
+        }
+        t.extend(mgr.queued_tasks().iter().cloned());
+        t.extend(mgr.history().iter().rev().take(50).cloned());
+        t
+    };
+    let (running, queued, completed, history_len) = {
+        let mgr = &ctx.borrow().upload_manager;
+        (
+            if mgr.running_task().is_some() { 1 } else { 0 },
+            mgr.queued_tasks().len(),
+            mgr.history()
+                .iter()
+                .filter(|t| t.status == crate::uploads::UploadStatus::Completed)
+                .count(),
+            mgr.history().len(),
+        )
+    };
+    let status = format!(
+        "Активных: {running} • В очереди: {queued} • Завершено: {completed} • История: {history_len}"
+    );
+    let ctx_c = ctx.clone();
+    let ui_c = ui.clone();
+    uploads_page::render_tasks(&w.uploads, &status, &tasks, move |id| {
+        let ok = ctx_c.borrow_mut().upload_manager.cancel(id);
+        log::op("UPLOAD", &format!("отмена {id}: {ok}"));
+        ui_c.borrow_mut().uploads_dirty = true;
     });
 }
 
@@ -1035,6 +1238,7 @@ fn apply_token(
         let mut c = ctx.borrow_mut();
         c.state.hf_token = Some(token.to_string());
         c.download_manager.set_token(Some(token.to_string()));
+        c.upload_manager.set_token(Some(token.to_string()));
         std::mem::take(&mut c.failed_auth_tasks)
     };
     for (repo_id, dest_subdir, options) in tasks {
@@ -1060,6 +1264,7 @@ fn clear_token(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<
         let mut c = ctx.borrow_mut();
         c.state.hf_token = None;
         c.download_manager.set_token(None);
+        c.upload_manager.set_token(None);
         c.failed_auth_tasks.clear();
     }
     {
@@ -1135,7 +1340,30 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
         }
     }
 
-    // 5. Перезапросить каталог (завершение загрузки / удаление).
+    // 5. Poll uploads and re-render the uploads page if active/changed.
+    let uploads_changed = { ctx.borrow_mut().upload_manager.poll() };
+    if uploads_changed {
+        ui.borrow_mut().uploads_dirty = true;
+    }
+    let upload_active = ctx.borrow().upload_manager.is_active();
+    let uploads_dirty = ui.borrow().uploads_dirty;
+    let last_upload_render = {
+        let r = ui.borrow();
+        let x = r
+            .last_uploads_render
+            .borrow()
+            .clone()
+            .unwrap_or(Instant::now() - Duration::from_secs(60));
+        x
+    };
+    if (upload_active || uploads_dirty) && last_upload_render.elapsed() >= Duration::from_millis(200) {
+        render_uploads(ctx, ui);
+        let mut r = ui.borrow_mut();
+        *r.last_uploads_render.borrow_mut() = Some(Instant::now());
+        r.uploads_dirty = false;
+    }
+
+    // 6. Перезапросить каталог (завершение загрузки / удаление).
     if ctx.borrow().need_catalog_refresh {
         ctx.borrow_mut().need_catalog_refresh = false;
         spawn_catalog_refresh(ctx.clone());
