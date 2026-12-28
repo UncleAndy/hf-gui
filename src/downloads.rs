@@ -2,6 +2,7 @@
 
 use crate::cli::hf::HfClient;
 use crate::cli::runner::SpawnedProcess;
+use crate::log;
 use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,6 +122,7 @@ impl DownloadManager {
     /// Добавить задачу в очередь; вернёт id.
     pub fn add(&mut self, repo_id: String) -> String {
         let id = new_id(&repo_id);
+        log::op("DOWNLOAD", &format!("задача добавлена: {repo_id} (id={id})"));
         self.queued.push_back(DownloadTask::new(id.clone(), repo_id));
         id
     }
@@ -156,6 +158,7 @@ impl DownloadManager {
             let mut task = self.queued.remove(pos).unwrap();
             task.status = TaskStatus::Cancelled;
             task.finished_at = Some(SystemTime::now());
+            log::op("DOWNLOAD", &format!("задача отменена (очередь): {task_id}"));
             self.history.push(task);
             return true;
         }
@@ -165,6 +168,7 @@ impl DownloadManager {
             rt.child.kill();
             rt.task.status = TaskStatus::Cancelled;
             rt.task.finished_at = Some(SystemTime::now());
+            log::op("DOWNLOAD", &format!("задача отменена (running): {task_id}"));
             self.history.push(rt.task);
             return true;
         }
@@ -173,11 +177,13 @@ impl DownloadManager {
 
     /// Сменить каталог кэша для этого менеджера.
     pub fn set_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        log::op("CONFIG", &format!("каталог кэша менеджера: {:?}", dir));
         self.client = self.client.clone().with_cache_dir(dir);
     }
 
     /// Сменить токен авторизации для этого менеджера.
     pub fn set_token(&mut self, token: Option<String>) {
+        log::op("CONFIG", &format!("токен менеджера: {}", if token.is_some() { "установлен" } else { "сброшен" }));
         self.client = self.client.clone().with_hf_token(token);
     }
 
@@ -271,6 +277,18 @@ impl DownloadManager {
                     ));
                 }
             }
+            match &rt.task.status {
+                TaskStatus::Completed => {
+                    log::op("DOWNLOAD", &format!("завершена: {}", rt.task.repo_id));
+                }
+                TaskStatus::Failed(err) => {
+                    log::op("DOWNLOAD", &format!("ошибка: {} — {}", rt.task.repo_id, err));
+                }
+                TaskStatus::Cancelled => {
+                    log::op("DOWNLOAD", &format!("отменена: {}", rt.task.repo_id));
+                }
+                _ => {}
+            }
             self.history.push(rt.task);
             // НЕ увеличиваем i — после remove следующий элемент сдвинулся влево
         }
@@ -284,6 +302,7 @@ impl DownloadManager {
                     task.started_at = Some(SystemTime::now());
                     let id = task.id.clone();
                     if let Some(e) = events { let _ = e.send(ManagerEvent::Started(id)); }
+                    log::op("DOWNLOAD", &format!("запущена: {}", task.repo_id));
                     self.running.push(RunningTask { task, child, stderr_lines: Vec::new() });
                 }
                 Err(e) => {
@@ -291,6 +310,7 @@ impl DownloadManager {
                     task.error = Some(e.to_string());
                     task.finished_at = Some(SystemTime::now());
                     if let Some(e) = events { let _ = e.send(ManagerEvent::Finished(task.id.clone(), task.status.clone())); }
+                    log::op("DOWNLOAD", &format!("ошибка запуска: {} — {}", task.repo_id, e));
                     self.history.push(task);
                 }
             }

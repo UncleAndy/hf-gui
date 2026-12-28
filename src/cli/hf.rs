@@ -184,9 +184,16 @@ impl HfClient {
 
     /// `hf cache rm -y model/<id>` — подтверждение удаления уже показано
     /// в диалоге приложения, поэтому `-y` для пропуска интерактивного запроса.
+    ///
+    /// `repo_id` может приходить как `org/name` или уже в формате `model/org/name`
+    /// (из `hf cache ls`, где id включает префикс типа репозитория) — нормализуем.
     pub fn cache_rm(&self, repo_id: &str) -> Result<(), HfError> {
+        let bare = repo_id
+            .strip_prefix("model/")
+            .unwrap_or(repo_id);
+        let target = format!("model/{}", bare);
         let mut cmd = self.cmd();
-        cmd.args(["cache", "rm", "-y", &format!("model/{}", repo_id)]);
+        cmd.args(["cache", "rm", "-y", &target]);
         self.append_cache_dir(&mut cmd);
         let out = capture(cmd, Duration::from_secs(60))?;
         if out.code != 0 {
@@ -196,6 +203,14 @@ impl HfClient {
                 out.stderr.trim().lines().next().unwrap_or("").to_string()
             };
             return Err(HfError::BadOutput(msg));
+        }
+        // `hf cache rm` возвращает exit 0 даже когда ничего не удалено
+        // («Nothing to delete.») — это не успех операции.
+        let text = format!("{} {}", out.stdout, out.stderr);
+        if text.contains("Nothing to delete") {
+            return Err(HfError::BadOutput(
+                "модель не найдена в кэше (Nothing to delete)".to_string(),
+            ));
         }
         Ok(())
     }
@@ -334,6 +349,52 @@ mod tests {
         client.cache_rm("test-org/test-model").unwrap();
         let recorded = std::fs::read_to_string(&log).unwrap();
         assert_eq!(recorded.trim(), "cache rm -y model/test-org/test-model");
+    }
+
+    #[test]
+    fn cache_rm_strips_model_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+
+        let client = HfClient::new(hf);
+        client.cache_rm("model/test-org/test-model").unwrap();
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(recorded.trim(), "cache rm -y model/test-org/test-model");
+    }
+
+    #[test]
+    fn cache_rm_errors_on_nothing_to_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        std::fs::write(
+            &hf,
+            "#!/run/current-system/sw/bin/bash\necho 'Warning: Could not find in cache:'\necho '  - model/test-org/test-model'\necho 'Nothing to delete.'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+
+        let client = HfClient::new(hf);
+        let err = client.cache_rm("test-org/test-model").unwrap_err();
+        assert!(err.to_string().contains("Nothing to delete"), "{err}");
     }
 
     #[test]

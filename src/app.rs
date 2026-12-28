@@ -20,6 +20,7 @@ use crate::cli::hf::{HfClient, HfError};
 use crate::cli::models::CacheEntry;
 use crate::config::{self, Config, Secrets};
 use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent};
+use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::ui::status_bar;
 use crate::ui::{catalog_page, downloads_page, search_page, settings_page, sidebar, token_dialog};
@@ -58,6 +59,7 @@ pub fn run() {
     let mut state = AppState::new(config);
     state.hf_token = hf_token;
     let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr)));
+    log::op("APP", "запущено");
 
     let app = adw::Application::new(
         Some("com.uncleandyv.hfgui"),
@@ -313,6 +315,7 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     if query.is_empty() {
         return;
     }
+    log::op("SEARCH", &format!("запрос: {query}"));
 
     // Сохранить последний запрос.
     {
@@ -371,9 +374,11 @@ fn handle_ui_event(
 ) {
     match ev {
         UiEvent::HfStatusDetected(s) => {
+            log::op("DETECT", &format!("результат: {s:?}"));
             ctx.borrow_mut().state.hf_status = s;
         }
         UiEvent::AuthChanged(s) => {
+            log::op("DETECT", &format!("авторизация: {s:?}"));
             ctx.borrow_mut().state.auth = s;
         }
         UiEvent::SearchDone(token, result) => {
@@ -396,6 +401,7 @@ fn handle_ui_event(
             }
             match &result {
                 Ok(models) => {
+                    log::op("SEARCH", &format!("результатов: {}", models.len()));
                     let status = format!("Найдено: {}", models.len());
                     let ctx_c = ctx.clone();
                     let stack_c = stack.clone();
@@ -405,6 +411,7 @@ fn handle_ui_event(
                     });
                 }
                 Err(e) => {
+                    log::op("SEARCH", &format!("ошибка: {e}"));
                     {
                         let w = ui.borrow();
                         search_page::clear_list(&w.search);
@@ -416,10 +423,12 @@ fn handle_ui_event(
         UiEvent::CacheListDone(result) => {
             match &result {
                 Ok(entries) => {
+                    log::op("CATALOG", &format!("{} записей кэша", entries.len()));
                     *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
                     render_catalog_filtered(ui, ctx);
                 }
                 Err(e) => {
+                    log::op("CATALOG", &format!("ошибка: {e}"));
                     // Не терять последний известный список — просто показать ошибку;
                     // строки списка остаются как были.
                     let w = ui.borrow();
@@ -439,6 +448,7 @@ fn handle_ui_event(
 
 /// Требуется токен HF: запросить его в диалоге, если его ещё нет.
 fn handle_auth_required(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str, detail: &str) {
+    log::op("TOKEN", &format!("требуется токен: {repo_id}"));
     let has_token = ctx.borrow().state.hf_token.is_some();
     if has_token {
         // Токен уже есть, но hf отказал — показать реальную ошибку.
@@ -476,6 +486,7 @@ fn apply_token(
     ui: &Rc<std::cell::RefCell<Ui>>,
     token: &str,
 ) {
+    log::op("TOKEN", "токен сохранён и применён");
     let _ = Secrets::save_hf_token(&Secrets::secrets_path(), Some(token));
     let repos = {
         let mut c = ctx.borrow_mut();
@@ -617,9 +628,15 @@ fn confirm_delete_cache(ctx: &Rc<std::cell::RefCell<AppCtx>>, window: &adw::Appl
         .default_button(1)
         .build();
     let ctx_c = ctx.clone();
+    log::op("DELETE", &format!("диалог подтверждения: {repo}"));
     dialog.choose(Some(window), None::<&gtk4::gio::Cancellable>, move |result| {
-        if let Ok(1) = result {
-            spawn_cache_rm(ctx_c, repo);
+        match result {
+            Ok(1) => {
+                log::op("DELETE", &format!("подтверждено: {repo}"));
+                spawn_cache_rm(ctx_c, repo);
+            }
+            Ok(_) => log::op("DELETE", &format!("отменено пользователем: {repo}")),
+            Err(e) => log::op("DELETE", &format!("диалог отменён: {e}")),
         }
     });
 }
@@ -649,6 +666,7 @@ fn client_for(ctx: &Rc<std::cell::RefCell<AppCtx>>) -> HfClient {
 fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
+    log::op("DETECT", "проверка hf");
     std::thread::spawn(move || {
         let status = match client.version() {
             Ok(v) => {
@@ -678,6 +696,7 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
+    log::op("CATALOG", "запрошен");
     std::thread::spawn(move || {
         let result = client.cache_list().map_err(|e| e.to_string());
         let _ = evt_tx.send(UiEvent::CacheListDone(result));
@@ -688,12 +707,15 @@ fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 fn spawn_cache_rm(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
+    log::op("DELETE", &format!("удаление: {repo_id}"));
     std::thread::spawn(move || {
         match client.cache_rm(&repo_id) {
             Ok(()) => {
+                log::op("DELETE", &format!("удалено: {repo_id}"));
                 let _ = evt_tx.send(UiEvent::CacheRerender);
             }
             Err(e) => {
+                log::op("DELETE", &format!("ошибка: {repo_id} — {e}"));
                 let _ = evt_tx.send(UiEvent::CacheListDone(Err(format!("ошибка удаления: {e}"))));
             }
         }
@@ -714,6 +736,7 @@ fn apply_config(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
 
 /// Установить каталог по выбору пользователя, с валидацией.
 fn apply_cache_dir(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>, path: PathBuf) {
+    log::op("CONFIG", &format!("выбран каталог кэша: {}", path.display()));
     match config::validate_cache_dir(&path) {
         Ok(()) => {
             let mut cfg = ctx.borrow().state.config.clone();
@@ -728,6 +751,7 @@ fn apply_cache_dir(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<
         }
         Err(e) => {
             // Не менять каталог — показать ошибку валидации
+            log::op("CONFIG", &format!("недействителен каталог кэша: {e}"));
             let w = ui.borrow();
             w.settings.dir_entry.set_text(&path.to_string_lossy());
             w.settings.dir_info.set_text(&format!("Каталог недействителен: {e}"));
