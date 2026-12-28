@@ -178,7 +178,7 @@ impl DownloadManager {
     /// Сменить каталог кэша для этого менеджера.
     pub fn set_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
         log::op("CONFIG", &format!("каталог кэша менеджера: {:?}", dir));
-        self.client = self.client.clone().with_cache_dir(dir);
+        self.client = self.client.clone().with_storage_dir(dir);
     }
 
     /// Сменить токен авторизации для этого менеджера.

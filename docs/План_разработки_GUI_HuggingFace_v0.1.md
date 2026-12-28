@@ -19,7 +19,7 @@
 - Никаких операций ввода-вывода в GTK-потоке; GUI остаётся отзывчивым.
 - Все списочные/детальные команды `hf` вызываются с `--json`; парсинг по JSON, никогда human tables.
 - `HF_HUB_DISABLE_UPDATE_CHECK=1` — env для всех `hf`-вызовов.
-- Значение каталога по умолчанию: стандартный кэш `hf` (`HF_HOME`, иначе `~/.cache/huggingface`); выбор пользователя — через `--cache-dir`.
+- Значение каталога по умолчанию: `~/models`; выбор пользователя — `<каталог>/<автор>/<модель>/` через `--local-dir`.
 - Ошибки не приводят к panic; длинные операции отображаются как in-flight и допускают отмену.
 - Токены и секреты не пишутся в лог и не показываются в UI.
 
@@ -94,7 +94,7 @@
 
 **Interfaces:**
 - Consumes: `cli::runner::capture_with_stderr`, `cli::models::{parse_search_json, parse_cache_json, ModelInfo, CacheEntry}`.
-- Produces: `pub struct HfClient { hf_bin: PathBuf, cache_dir: Option<PathBuf> }`; `impl HfClient`:
+- Produces: `pub struct HfClient { hf_bin: PathBuf, storage_dir: Option<PathBuf> }`; `impl HfClient`:
   - `search_models(&self, query: &str, limit: u32) -> Result<Vec<ModelInfo>, ClientError>`
   - `cache_list(&self) -> Result<Vec<CacheEntry>, ClientError>`
   - `model_info(&self, repo_id: &str) -> Result<ModelInfo, ClientError>`
@@ -116,7 +116,7 @@
 - Test: `tests/fixtures/` (нет); юнит-тесты с `tempfile`
 
 **Interfaces:**
-- Produces: `pub struct Config { cache_dir: Option<PathBuf>, default_concurrent_downloads: u32, last_search_query: Option<String> }`; `Config::load_or_default(path) -> Self`; `config.save(path) -> Result<(), io::Error>` (атомарно); `pub fn validate_cache_dir(path: &Path) -> Result<(), ValidationError>` (exists + writable probe); `Config::default_cache_dir()` (HF_HOME, иначе `~/.cache/huggingface`).
+- Produces: `pub struct Config { cache_dir: Option<PathBuf>, default_concurrent_downloads: u32, last_search_query: Option<String> }`; `Config::load_or_default(path) -> Self`; `config.save(path) -> Result<(), io::Error>` (атомарно); `pub fn validate_cache_dir(path: &Path) -> Result<(), ValidationError>` (exists + writable probe); дефолт — `storage::default_storage_dir()` (`~/models`).
 
 - [ ] **Шаг 1 (красный тест):** тест `validate_cache_dir`: (а) несуществующий путь → `ValidationError::NotFound`; (б) путь к файлу → `NotADirectory`; (в) существующая без записи → `NotWritable`; (г) существующая с записью → `Ok`. Тест `save`: запись → чтение → совпадение; `tempfile`.
 - [ ] **Шаг 2:** реализовать `config.rs`.

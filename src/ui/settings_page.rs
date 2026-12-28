@@ -33,7 +33,7 @@ pub fn build() -> (Box, SettingsWidgets) {
 
     let dir_row = Box::new(Orientation::Horizontal, 8);
     let dir_entry = Entry::new();
-    dir_entry.set_placeholder_text(Some("(стандартный каталог hf)"));
+    dir_entry.set_placeholder_text(Some("(~/models)"));
     dir_entry.set_hexpand(true);
     dir_entry.set_editable(false);
     dir_row.append(&dir_entry);
@@ -45,7 +45,7 @@ pub fn build() -> (Box, SettingsWidgets) {
     choose_btn.add_css_class("suggested-action");
     btn_row.append(&choose_btn);
     let reset_btn = Button::new();
-    reset_btn.set_label("Сбросить к стандартному");
+    reset_btn.set_label("Сбросить к ~/models");
     btn_row.append(&reset_btn);
     root.append(&btn_row);
 
@@ -99,6 +99,6 @@ pub fn update_dir(widgets: &SettingsWidgets, dir: Option<&std::path::Path>, vali
     } else if dir.is_some() {
         widgets.dir_info.set_text("Используется каталог по выбору");
     } else {
-        widgets.dir_info.set_text("Пусто — используется стандартный кэш hf");
+        widgets.dir_info.set_text("Пусто — используется ~/models");
     }
 }

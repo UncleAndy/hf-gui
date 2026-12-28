@@ -50,16 +50,24 @@ struct Ui {
 pub fn run() {
     let config = Config::load(&Config::config_path());
     let hf_bin = PathBuf::from("hf");
-    let cache_dir = config.cache_dir.clone();
+    let storage_dir = config.cache_dir.clone();
     let max_concurrent = config.default_concurrent_downloads.max(1);
     let hf_token = Secrets::load_hf_token(&Secrets::secrets_path());
 
-    let mgr_client = HfClient::new(hf_bin).with_cache_dir(cache_dir).with_hf_token(hf_token.clone());
+    // Убеждаемся, что каталог хранения существует (создать дефолт ~/models).
+    {
+        let root = storage_dir.clone().unwrap_or_else(crate::storage::default_storage_dir);
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            log::op("APP", &format!("не удалось создать каталог хранения {}: {e}", root.display()));
+        }
+    }
+
+    let mgr_client = HfClient::new(hf_bin).with_storage_dir(storage_dir).with_hf_token(hf_token.clone());
     let mgr = DownloadManager::new(mgr_client, max_concurrent);
     let mut state = AppState::new(config);
     state.hf_token = hf_token;
     let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr)));
-    log::op("APP", "запущено");
+    log::op("APP", &format!("запущено, каталог хранения: {}", ctx.borrow().state.effective_storage_dir().display()));
 
     let app = adw::Application::new(
         Some("com.uncleandyv.hfgui"),
@@ -423,7 +431,7 @@ fn handle_ui_event(
         UiEvent::CacheListDone(result) => {
             match &result {
                 Ok(entries) => {
-                    log::op("CATALOG", &format!("{} записей кэша", entries.len()));
+                    log::op("CATALOG", &format!("{} записей", entries.len()));
                     *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
                     render_catalog_filtered(ui, ctx);
                 }
@@ -580,9 +588,9 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
         .collect();
     let total = all.len();
     let status = if total == 0 {
-        "Кэш пуст".to_string()
+        "Каталог пуст".to_string()
     } else {
-        format!("В кэше: {} (показано: {})", total, filtered.len())
+        format!("В каталоге: {} (показано: {})", total, filtered.len())
     };
     let ctx_c = ctx.clone();
     let window = w.window.clone();
@@ -622,7 +630,7 @@ fn confirm_delete_cache(ctx: &Rc<std::cell::RefCell<AppCtx>>, window: &adw::Appl
     let repo = repo_id.to_string();
     let dialog = gtk4::AlertDialog::builder()
         .message(format!("Удалить «{repo}»?"))
-        .detail("Файлы будут удалены из локального кэша. Операцию нельзя отменить.")
+        .detail("Файлы будут удалены из каталога хранения. Операцию нельзя отменить.")
         .buttons(["Отмена", "Удалить"])
         .cancel_button(0)
         .default_button(1)
@@ -658,7 +666,7 @@ fn on_cancel_clicked(
 fn client_for(ctx: &Rc<std::cell::RefCell<AppCtx>>) -> HfClient {
     let c = ctx.borrow();
     HfClient::new(PathBuf::from("hf"))
-        .with_cache_dir(c.state.effective_cache_dir())
+        .with_storage_dir(Some(c.state.effective_storage_dir()))
         .with_hf_token(c.state.hf_token.clone())
 }
 
@@ -698,7 +706,8 @@ fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     let client = client_for(&ctx);
     log::op("CATALOG", "запрошен");
     std::thread::spawn(move || {
-        let result = client.cache_list().map_err(|e| e.to_string());
+        let root = client.storage_root();
+        let result = crate::storage::scan(&root).map_err(|e| e.to_string());
         let _ = evt_tx.send(UiEvent::CacheListDone(result));
     });
 }
@@ -709,7 +718,8 @@ fn spawn_cache_rm(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
     let client = client_for(&ctx);
     log::op("DELETE", &format!("удаление: {repo_id}"));
     std::thread::spawn(move || {
-        match client.cache_rm(&repo_id) {
+        let root = client.storage_root();
+        match crate::storage::delete(&root, &repo_id) {
             Ok(()) => {
                 log::op("DELETE", &format!("удалено: {repo_id}"));
                 let _ = evt_tx.send(UiEvent::CacheRerender);

@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::cli::models::{
-    parse_cache_json, parse_search_json, CacheEntry, ModelInfo,
-};
+use crate::cli::models::{parse_search_json, ModelInfo};
 use crate::cli::runner::{
     capture, capture_cancellable, base_hf_cmd, RunnerError, SpawnedProcess,
 };
@@ -57,7 +55,8 @@ impl From<RunnerError> for HfError {
 #[derive(Debug, Clone)]
 pub struct HfClient {
     hf_bin: PathBuf,
-    cache_dir: Option<PathBuf>,
+    /// Каталог хранения моделей (корень). None = дефолт `~/models`.
+    storage_dir: Option<PathBuf>,
     /// Токен доступа к Hugging Face Hub. Передаётся в subprocess как `HF_TOKEN`.
     hf_token: Option<String>,
 }
@@ -66,13 +65,13 @@ impl HfClient {
     pub fn new(hf_bin: PathBuf) -> Self {
         Self {
             hf_bin,
-            cache_dir: None,
+            storage_dir: None,
             hf_token: None,
         }
     }
 
-    pub fn with_cache_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.cache_dir = dir;
+    pub fn with_storage_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.storage_dir = dir;
         self
     }
 
@@ -89,10 +88,16 @@ impl HfClient {
         cmd
     }
 
-    fn append_cache_dir(&self, cmd: &mut Command) {
-        if let Some(dir) = &self.cache_dir {
-            cmd.arg("--cache-dir").arg(dir);
-        }
+    /// Абсолютный путь каталога хранения моделей (дефолт — `~/models`).
+    pub fn storage_root(&self) -> PathBuf {
+        self.storage_dir
+            .clone()
+            .unwrap_or_else(crate::storage::default_storage_dir)
+    }
+
+    /// Целевой каталог модели: `<корень>/<автор>/<модель>`.
+    pub fn target_dir(&self, repo_id: &str) -> PathBuf {
+        crate::storage::target_dir(&self.storage_root(), repo_id)
     }
 
     /// `hf --version`
@@ -155,18 +160,6 @@ impl HfClient {
         parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
-    /// `hf cache ls --json [--cache-dir DIR]`
-    pub fn cache_list(&self) -> Result<Vec<CacheEntry>, HfError> {
-        let mut cmd = self.cmd();
-        cmd.args(["cache", "ls", "--json"]);
-        self.append_cache_dir(&mut cmd);
-        let out = capture(cmd, Duration::from_secs(30))?;
-        if out.code != 0 {
-            return Err(HfError::Exit(out.code));
-        }
-        parse_cache_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
-    }
-
     /// `hf models info <repo_id> --json`
     pub fn model_info(&self, repo_id: &str) -> Result<ModelInfo, HfError> {
         let mut cmd = self.cmd();
@@ -182,44 +175,13 @@ impl HfClient {
             .ok_or_else(|| HfError::BadOutput("пустой ответ models info".into()))
     }
 
-    /// `hf cache rm -y model/<id>` — подтверждение удаления уже показано
-    /// в диалоге приложения, поэтому `-y` для пропуска интерактивного запроса.
-    ///
-    /// `repo_id` может приходить как `org/name` или уже в формате `model/org/name`
-    /// (из `hf cache ls`, где id включает префикс типа репозитория) — нормализуем.
-    pub fn cache_rm(&self, repo_id: &str) -> Result<(), HfError> {
-        let bare = repo_id
-            .strip_prefix("model/")
-            .unwrap_or(repo_id);
-        let target = format!("model/{}", bare);
-        let mut cmd = self.cmd();
-        cmd.args(["cache", "rm", "-y", &target]);
-        self.append_cache_dir(&mut cmd);
-        let out = capture(cmd, Duration::from_secs(60))?;
-        if out.code != 0 {
-            let msg = if out.stderr.trim().is_empty() {
-                "hf cache rm завершился с ошибкой".to_string()
-            } else {
-                out.stderr.trim().lines().next().unwrap_or("").to_string()
-            };
-            return Err(HfError::BadOutput(msg));
-        }
-        // `hf cache rm` возвращает exit 0 даже когда ничего не удалено
-        // («Nothing to delete.») — это не успех операции.
-        let text = format!("{} {}", out.stdout, out.stderr);
-        if text.contains("Nothing to delete") {
-            return Err(HfError::BadOutput(
-                "модель не найдена в кэше (Nothing to delete)".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Запустить `hf download <id>` и стримить строки stderr.
+    /// Запустить `hf download <id> --local-dir <корень>/<автор>/<модель>`
+    /// и стримить строки stderr.
     pub fn spawn_download(&self, repo_id: &str) -> Result<SpawnedProcess, HfError> {
+        let target = self.target_dir(repo_id);
         let mut cmd = self.cmd();
-        cmd.args(["download", repo_id, "--quiet"]);
-        self.append_cache_dir(&mut cmd);
+        cmd.arg("download").arg(repo_id).arg("--quiet");
+        cmd.arg("--local-dir").arg(&target);
         SpawnedProcess::new(cmd).map_err(HfError::from)
     }
 }
@@ -309,26 +271,42 @@ mod tests {
     }
 
     #[test]
-    fn cache_list_parses_array() {
+    fn storage_root_defaults_to_home_models() {
         let tmp = tempfile::tempdir().unwrap();
         let hf = tmp.path().join("fake-hf");
-        std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\necho '[{\"id\":\"model/a/b\",\"size\":123}]'\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut p = std::fs::metadata(&hf).unwrap().permissions();
-            p.set_mode(0o755);
-            std::fs::set_permissions(&hf, p).unwrap();
-        }
-
+        std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\n").unwrap();
         let client = HfClient::new(hf);
-        let items = client.cache_list().unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, "model/a/b");
+        let root = client.storage_root();
+        assert!(root.to_string_lossy().ends_with("models"), "{root:?}");
     }
 
     #[test]
-    fn cache_rm_passes_yes_flag_and_model_target() {
+    fn storage_root_uses_configured_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\n").unwrap();
+        let client = HfClient::new(hf).with_storage_dir(Some(tmp.path().to_path_buf()));
+        assert_eq!(client.storage_root(), tmp.path());
+    }
+
+    #[test]
+    fn target_dir_places_model_under_author() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\n").unwrap();
+        let client = HfClient::new(hf).with_storage_dir(Some(tmp.path().join("models")));
+        let target = client.target_dir("systran/faster-whisper-base");
+        assert_eq!(
+            target,
+            tmp.path().join("models").join("systran").join("faster-whisper-base")
+        );
+        // префикс model/ отбрасывается
+        let target2 = client.target_dir("model/systran/faster-whisper-base");
+        assert_eq!(target2, target);
+    }
+
+    #[test]
+    fn spawn_download_passes_local_dir_target() {
         let tmp = tempfile::tempdir().unwrap();
         let hf = tmp.path().join("fake-hf");
         let log = tmp.path().join("args.log");
@@ -344,57 +322,22 @@ mod tests {
             p.set_mode(0o755);
             std::fs::set_permissions(&hf, p).unwrap();
         }
-
-        let client = HfClient::new(hf);
-        client.cache_rm("test-org/test-model").unwrap();
+        let storage = tmp.path().join("storage");
+        let client = HfClient::new(hf).with_storage_dir(Some(storage.clone()));
+        let mut child = client.spawn_download("org/name").unwrap();
+        let mut tries = 0;
+        while child.try_wait().is_none() && tries < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            tries += 1;
+        }
         let recorded = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(recorded.trim(), "cache rm -y model/test-org/test-model");
-    }
-
-    #[test]
-    fn cache_rm_strips_model_prefix() {
-        let tmp = tempfile::tempdir().unwrap();
-        let hf = tmp.path().join("fake-hf");
-        let log = tmp.path().join("args.log");
-        let script = format!(
-            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\n",
-            log.display()
+        assert!(recorded.contains("--local-dir"), "{recorded}");
+        assert!(recorded.contains("download"), "{recorded}");
+        assert!(recorded.contains("org/name"), "{recorded}");
+        assert!(
+            recorded.contains(&storage.join("org").join("name").to_string_lossy().to_string()),
+            "{recorded}"
         );
-        std::fs::write(&hf, script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut p = std::fs::metadata(&hf).unwrap().permissions();
-            p.set_mode(0o755);
-            std::fs::set_permissions(&hf, p).unwrap();
-        }
-
-        let client = HfClient::new(hf);
-        client.cache_rm("model/test-org/test-model").unwrap();
-        let recorded = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(recorded.trim(), "cache rm -y model/test-org/test-model");
-    }
-
-    #[test]
-    fn cache_rm_errors_on_nothing_to_delete() {
-        let tmp = tempfile::tempdir().unwrap();
-        let hf = tmp.path().join("fake-hf");
-        std::fs::write(
-            &hf,
-            "#!/run/current-system/sw/bin/bash\necho 'Warning: Could not find in cache:'\necho '  - model/test-org/test-model'\necho 'Nothing to delete.'\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut p = std::fs::metadata(&hf).unwrap().permissions();
-            p.set_mode(0o755);
-            std::fs::set_permissions(&hf, p).unwrap();
-        }
-
-        let client = HfClient::new(hf);
-        let err = client.cache_rm("test-org/test-model").unwrap_err();
-        assert!(err.to_string().contains("Nothing to delete"), "{err}");
     }
 
     #[test]

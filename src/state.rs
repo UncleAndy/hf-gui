@@ -60,8 +60,13 @@ impl AppState {
         }
     }
 
-    pub fn effective_cache_dir(&self) -> Option<PathBuf> {
-        self.config.cache_dir.clone()
+    /// Каталог хранения моделей (конкретный путь): пользовательский выбор
+    /// или дефолт `~/models`.
+    pub fn effective_storage_dir(&self) -> PathBuf {
+        self.config
+            .cache_dir
+            .clone()
+            .unwrap_or_else(crate::storage::default_storage_dir)
     }
 
     pub fn set_config(&mut self, config: Config) {
@@ -140,15 +145,16 @@ mod tests {
     }
 
     #[test]
-    fn effective_cache_dir_none_means_default() {
+    fn effective_storage_dir_defaults_to_home_models() {
         let cfg = Config::default();
         let s = AppState::new(cfg.clone());
-        assert_eq!(s.effective_cache_dir(), None);
+        let p = s.effective_storage_dir();
+        assert!(p.to_string_lossy().ends_with("models"), "{p:?}");
 
         let mut cfg = Config::default();
         cfg.cache_dir = Some(PathBuf::from("/tmp/x"));
         let mut s = AppState::new(cfg.clone());
         s.set_config(cfg.clone());
-        assert_eq!(s.effective_cache_dir(), Some(PathBuf::from("/tmp/x")));
+        assert_eq!(s.effective_storage_dir(), PathBuf::from("/tmp/x"));
     }
 }

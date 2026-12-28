@@ -82,31 +82,6 @@ pub fn parse_search_json(text: &str) -> Result<Vec<ModelInfo>, ParseError> {
     Ok(out)
 }
 
-/// Разобрать JSON из `hf cache ls --json` (массив, объект или строки).
-pub fn parse_cache_json(text: &str) -> Result<Vec<CacheEntry>, ParseError> {
-    let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| ParseError::InvalidJson(e.to_string()))?;
-    let items: Vec<serde_json::Value> = match v {
-        serde_json::Value::Array(a) => a,
-        serde_json::Value::Object(_) => vec![v],
-        _ => return Err(ParseError::WrongShape("ожидается массив или объект".to_string())),
-    };
-    let mut out = Vec::new();
-    for item in items {
-        if let serde_json::Value::String(s) = item {
-            out.push(CacheEntry {
-                id: s,
-                ..Default::default()
-            });
-            continue;
-        }
-        match serde_json::from_value::<CacheEntry>(item) {
-            Ok(e) => out.push(e),
-            Err(_) => continue,
-        }
-    }
-    Ok(out)
-}
 
 #[cfg(test)]
 mod tests {
@@ -151,17 +126,6 @@ mod tests {
     #[test]
     fn rejects_scalar_json() {
         assert!(parse_search_json("42").is_err());
-    }
-
-    #[test]
-    fn parses_cache_fixture() {
-        let json = r#"[
-            {"id":"model/a/b","size":12345,"last_modified":"2026-01-02T03:04:05Z","refs":["main"]}
-        ]"#;
-        // id uses repo-type prefix; size may be a string in real hf output
-        let items = parse_cache_json(json).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, "model/a/b");
     }
 
     #[test]

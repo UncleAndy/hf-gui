@@ -53,11 +53,11 @@ pub fn refresh(ctx: &AppCtx, labels: &Rc<RefCell<Labels>>) {
     };
     let dir = ctx
         .state
-        .effective_cache_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "стандартный".to_string());
+        .effective_storage_dir()
+        .to_string_lossy()
+        .to_string();
     let inflight = ctx.download_manager.running_len() + ctx.download_manager.queued_len();
 
     l.left.set_text(&hf_text);
-    l.right.set_text(&format!("{} • кэш: {} • загрузки: {}  ", auth_text, dir, inflight));
+    l.right.set_text(&format!("{} • каталог: {} • загрузки: {}  ", auth_text, dir, inflight));
 }
