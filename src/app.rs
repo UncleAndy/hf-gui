@@ -131,9 +131,18 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     main_col.set_hexpand(true);
     main_col.set_vexpand(true);
 
-    let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    root.append(&sidebar_bar);
-    root.append(&main_col);
+    // Разделитель между sidebar и содержимым: ширину sidebar можно менять
+    // перетягиванием линии.
+    let root = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+    root.add_css_class("sidebar-paned");
+    root.set_start_child(Some(&sidebar_bar));
+    root.set_end_child(Some(&main_col));
+    root.set_resize_start_child(false);
+    root.set_resize_end_child(true);
+    root.set_shrink_start_child(false);
+    root.set_shrink_end_child(false);
+    root.set_position(160);
+    root.set_hexpand(true);
     root.set_vexpand(true);
 
     window.set_content(Some(&root));

@@ -118,6 +118,16 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         windows.borrow_mut().insert(repo_id.to_string(), handle.clone());
     });
 
+    // Крестик окна: убираем окно из реестра ДО destroy, иначе сильная
+    // ссылка ReadmeWindow на окно не даёт ему финализироваться и закрыться.
+    let key_close = repo_id.to_string();
+    window.connect_close_request(move |_| {
+        let _ = WINDOWS.try_with(|windows| {
+            windows.borrow_mut().remove(&key_close);
+        });
+        gtk4::glib::Propagation::Proceed
+    });
+
     let key = repo_id.to_string();
     window.connect_destroy(move |_| {
         // При выходе приложения TLS-реестр уже может быть разрушен —
