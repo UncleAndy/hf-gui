@@ -494,9 +494,10 @@ fn handle_ui_event(
         UiEvent::ReadmeLoaded(repo_id, result) => match result {
             Ok(md) => {
                 log::op("README", &format!("показан: {repo_id} ({} символов)", md.len()));
-                let html = crate::md::markdown_to_html(&md, &repo_id);
+                let blocks = crate::md::parse(&md, &repo_id);
+                log::op("README", &format!("блоков: {} ({repo_id})", blocks.len()));
                 let window = ui.borrow().window.clone();
-                readme_view::show(&window, &repo_id, &html);
+                readme_view::show(&window, &repo_id, &blocks);
             }
             Err(e) => {
                 log::op("README", &format!("ошибка: {repo_id} — {e}"));

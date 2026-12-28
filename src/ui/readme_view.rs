@@ -1,18 +1,29 @@
-//! Окно с README модели: полноценный HTML в WebKitGTK, изменяемый размер.
+//! Окно с README модели: нативная отрисовка Markdown GTK-виджетами.
+//!
+//! Без HTML-движка: блоки из `crate::md` превращаются в `GtkLabel`/`GtkGrid`/
+//! `GtkPicture` и т. п. Картинки скачиваются в фоновом потоке (`ureq`) и
+//! подставляются в окно по мере готовности. Окно изменяемое по размеру.
 
-use gtk4::gio;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::Read;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use webkit6::prelude::*;
 
-/// Показать README в отдельном изменяемом окне. `repo_id` — `org/model`,
-/// `html` — самодостаточный HTML-документ из `crate::md::markdown_to_html`.
-pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, html: &str) {
-    let base_uri = format!("https://huggingface.co/{repo_id}/resolve/main/");
+use crate::md::{Alert, Alignment, Block, Inline, Style};
 
+/// Показать README в отдельном изменяемом окне.
+pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, blocks: &[Block]) {
+    install_css();
+
+    let title = format!("README — {repo_id}");
     let window = adw::Window::builder()
-        .title(format!("README — {repo_id}"))
+        .title(&title)
         .default_width(900)
         .default_height(720)
         .build();
@@ -22,73 +33,577 @@ pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, html: &str) {
     window.set_application(parent.application().as_ref());
 
     let header = adw::HeaderBar::new();
-    let title_widget = adw::WindowTitle::new(&format!("README — {repo_id}"), "");
-    header.set_title_widget(Some(&title_widget));
-
+    header.set_title_widget(Some(&adw::WindowTitle::new(&title, "")));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
 
-    let webview = webkit6::WebView::new();
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(&webview) {
-        settings.set_enable_javascript(false);
-        settings.set_enable_javascript_markup(false);
-        settings.set_enable_developer_extras(false);
-        settings.set_allow_file_access_from_file_urls(false);
-        settings.set_allow_universal_access_from_file_urls(false);
-        settings.set_enable_write_console_messages_to_stdout(false);
-    }
-    webview.set_hexpand(true);
-    webview.set_vexpand(true);
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_hexpand(true);
+    scrolled.set_vexpand(true);
+    scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
 
-    // Тёмная тема: class="dark" на <html> переключает CSS-переменные.
-    let html_owned;
-    let html_ref = if adw::StyleManager::default().is_dark() {
-        html_owned = html.replacen("<html", "<html class=\"dark\"", 1);
-        html_owned.as_str()
-    } else {
-        html
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.add_css_class("md-content");
+    content.set_halign(gtk4::Align::Fill);
+
+    let (tx, rx) = mpsc::channel::<ImageMsg>();
+    let ctx = ImageCtx {
+        tx,
+        slots: Rc::new(RefCell::new(HashMap::new())),
+        next_id: Rc::new(Cell::new(0)),
     };
+    render_blocks(&content, blocks, &ctx, 0);
 
-    // Клики по ссылкам — во внешний браузер; якоря внутри документа остаются.
-    let window_for_nav = window.clone();
-    let base_for_nav = base_uri.clone();
-    webview.connect_decide_policy(move |_view, decision, decision_type| {
-        if decision_type != webkit6::PolicyDecisionType::NavigationAction {
-            return false;
+    let clamp = adw::Clamp::new();
+    clamp.set_maximum_size(920);
+    clamp.set_tightening_threshold(700);
+    clamp.set_child(Some(&content));
+    scrolled.set_child(Some(&clamp));
+
+    // Подставляем скачанные картинки в GTK-потоке.
+    let slots = ctx.slots.clone();
+    let window_weak = window.downgrade();
+    gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
+        if window_weak.upgrade().is_none() {
+            return gtk4::glib::ControlFlow::Break;
         }
-        let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() else {
-            return false;
-        };
-        let Some(action) = nav.navigation_action() else {
-            return false;
-        };
-        if action.navigation_type() != webkit6::NavigationType::LinkClicked {
-            return false;
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => apply_image(msg, &slots),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+            }
         }
-        let Some(uri) = action.request().and_then(|r| r.uri()).map(|u| u.to_string()) else {
-            return false;
-        };
-        if is_in_page_anchor(&base_for_nav, &uri) {
-            return false;
-        }
-        decision.ignore();
-        if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:") {
-            let launcher = gtk4::UriLauncher::new(&uri);
-            launcher.launch(Some(&window_for_nav), None::<&gio::Cancellable>, |_| {});
-        }
-        true
+        gtk4::glib::ControlFlow::Continue
     });
 
-    webview.load_html(html_ref, Some(&base_uri));
-
-    toolbar.set_content(Some(&webview));
+    toolbar.set_content(Some(&scrolled));
     window.set_content(Some(&toolbar));
     window.present();
 }
 
-fn is_in_page_anchor(base_uri: &str, uri: &str) -> bool {
-    match uri.split_once('#') {
-        Some((prefix, _)) => prefix == base_uri || prefix == base_uri.trim_end_matches('/'),
-        None => false,
+fn render_blocks(container: &gtk4::Box, blocks: &[Block], ctx: &ImageCtx, depth: u32) {
+    for block in blocks {
+        let widget = render_block(block, ctx, depth);
+        container.append(&widget);
     }
 }
+
+fn render_block(block: &Block, ctx: &ImageCtx, depth: u32) -> gtk4::Widget {
+    match block {
+        Block::Heading { level, runs } => heading_widget(*level, runs),
+        Block::Paragraph(runs) => paragraph_widget(runs, ctx),
+        Block::Code { text, .. } => code_widget(text),
+        Block::Quote { alert, blocks } => quote_widget(*alert, blocks, ctx, depth),
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => list_widget(*ordered, *start, items, ctx, depth),
+        Block::Table {
+            alignments,
+            header,
+            rows,
+        } => table_widget(alignments, header, rows),
+        Block::Rule => rule_widget(),
+    }
+}
+
+fn text_label(markup: &str) -> gtk4::Label {
+    let label = gtk4::Label::new(None);
+    label.set_markup(markup);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    label.set_yalign(0.0);
+    label.set_selectable(true);
+    label.connect_activate_link(|_, uri| {
+        open_uri(uri);
+        gtk4::glib::Propagation::Stop
+    });
+    label
+}
+
+fn link_label(markup: &str) -> gtk4::Label {
+    let label = text_label(markup);
+    label.set_selectable(false);
+    label
+}
+
+fn heading_widget(level: u8, runs: &[Inline]) -> gtk4::Widget {
+    let size = match level {
+        1 => "xx-large",
+        2 => "x-large",
+        3 => "large",
+        4 => "medium",
+        _ => "small",
+    };
+    let label = text_label(&format!(
+        "<span size=\"{size}\" weight=\"bold\">{}</span>",
+        inline_markup(runs)
+    ));
+    label.set_margin_top(if level <= 2 { 18 } else { 12 });
+    label.set_margin_bottom(6);
+    label.upcast()
+}
+
+fn paragraph_widget(runs: &[Inline], ctx: &ImageCtx) -> gtk4::Widget {
+    if let Some(images) = image_only(runs) {
+        let row = gtk4::FlowBox::new();
+        row.set_selection_mode(gtk4::SelectionMode::None);
+        row.set_column_spacing(8);
+        row.set_row_spacing(8);
+        row.set_max_children_per_line(12);
+        row.set_halign(gtk4::Align::Start);
+        row.set_margin_bottom(10);
+        for (alt, url) in images {
+            let widget = image_widget(alt, url, ctx);
+            row.insert(&widget, -1);
+        }
+        return row.upcast();
+    }
+    let label = text_label(&inline_markup(runs));
+    label.set_margin_bottom(10);
+    label.upcast()
+}
+
+fn code_widget(text: &str) -> gtk4::Widget {
+    let label = text_label(&format!("<tt>{}</tt>", escape(text)));
+    label.add_css_class("md-code");
+    label.set_margin_bottom(12);
+    label.upcast()
+}
+
+fn quote_widget(
+    alert: Option<Alert>,
+    blocks: &[Block],
+    ctx: &ImageCtx,
+    depth: u32,
+) -> gtk4::Widget {
+    let quote = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    quote.add_css_class("md-quote");
+    quote.set_margin_bottom(10);
+    if let Some(alert) = alert {
+        let label = text_label(&format!(
+            "<span weight=\"bold\">{}</span>",
+            alert_title(alert)
+        ));
+        label.set_margin_bottom(4);
+        quote.append(&label);
+    }
+    render_blocks(&quote, blocks, ctx, depth);
+    quote.upcast()
+}
+
+fn alert_title(alert: Alert) -> &'static str {
+    match alert {
+        Alert::Note => "Примечание",
+        Alert::Tip => "Совет",
+        Alert::Important => "Важно",
+        Alert::Warning => "Внимание",
+        Alert::Caution => "Осторожно",
+    }
+}
+
+fn list_widget(
+    ordered: bool,
+    start: u64,
+    items: &[Vec<Block>],
+    ctx: &ImageCtx,
+    depth: u32,
+) -> gtk4::Widget {
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    list.set_margin_bottom(10);
+    if depth > 0 {
+        list.set_margin_start(16);
+    }
+    for (index, item) in items.iter().enumerate() {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let marker = gtk4::Label::new(None);
+        if ordered {
+            marker.set_text(&format!("{}.", start + index as u64));
+        } else {
+            marker.set_text("•");
+        }
+        marker.set_xalign(1.0);
+        marker.set_yalign(0.0);
+        marker.set_width_chars(3);
+        marker.add_css_class("md-marker");
+
+        let body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        body.set_hexpand(true);
+        render_blocks(&body, item, ctx, depth + 1);
+
+        row.append(&marker);
+        row.append(&body);
+        list.append(&row);
+    }
+    list.upcast()
+}
+
+fn table_widget(
+    alignments: &[Alignment],
+    header: &[Vec<Inline>],
+    rows: &[Vec<Vec<Inline>>],
+) -> gtk4::Widget {
+    let grid = gtk4::Grid::new();
+    grid.set_column_spacing(0);
+    grid.set_row_spacing(0);
+    grid.set_column_homogeneous(false);
+    grid.set_hexpand(true);
+
+    for (column, cell) in header.iter().enumerate() {
+        let label = table_cell(cell, alignments.get(column), true);
+        grid.attach(&label, column as i32, 0, 1, 1);
+    }
+    for (row_index, row) in rows.iter().enumerate() {
+        for (column, cell) in row.iter().enumerate() {
+            let label = table_cell(cell, alignments.get(column), false);
+            grid.attach(&label, column as i32, row_index as i32 + 1, 1, 1);
+        }
+    }
+
+    let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    wrapper.set_margin_bottom(12);
+    wrapper.append(&grid);
+    wrapper.upcast()
+}
+
+fn table_cell(runs: &[Inline], alignment: Option<&Alignment>, head: bool) -> gtk4::Label {
+    let label = text_label(&inline_markup(runs));
+    label.set_hexpand(true);
+    label.set_valign(gtk4::Align::Start);
+    label.set_xalign(match alignment {
+        Some(Alignment::Center) => 0.5,
+        Some(Alignment::Right) => 1.0,
+        _ => 0.0,
+    });
+    label.add_css_class("md-cell");
+    if head {
+        label.add_css_class("md-cell-head");
+    }
+    label
+}
+
+fn rule_widget() -> gtk4::Widget {
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    line.add_css_class("md-rule");
+    line.set_height_request(1);
+    line.set_margin_top(12);
+    line.set_margin_bottom(12);
+    line.upcast()
+}
+
+fn inline_markup(runs: &[Inline]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        match run {
+            Inline::Text { text, style } => out.push_str(&styled_text(text, style)),
+            Inline::Link { runs, url } => out.push_str(&format!(
+                "<a href=\"{}\">{}</a>",
+                escape_attr(url),
+                inline_markup(runs)
+            )),
+            Inline::Image { alt, url } => {
+                let alt = if alt.trim().is_empty() {
+                    "картинка"
+                } else {
+                    alt.trim()
+                };
+                out.push_str(&format!(
+                    "<a href=\"{}\">[{}]</a>",
+                    escape_attr(url),
+                    escape(alt)
+                ));
+            }
+            Inline::Task(done) => out.push_str(if *done { "☑ " } else { "☐ " }),
+            Inline::SoftBreak => out.push(' '),
+            Inline::HardBreak => out.push('\n'),
+        }
+    }
+    out
+}
+
+fn styled_text(text: &str, style: &Style) -> String {
+    let escaped = escape(text);
+    if style.code {
+        return format!("<tt>{escaped}</tt>");
+    }
+    let mut out = escaped;
+    if style.bold {
+        out = format!("<b>{out}</b>");
+    }
+    if style.italic {
+        out = format!("<i>{out}</i>");
+    }
+    if style.strike {
+        out = format!("<s>{out}</s>");
+    }
+    out
+}
+
+fn image_only(runs: &[Inline]) -> Option<Vec<(&str, &str)>> {
+    let mut images = Vec::new();
+    for run in runs {
+        match run {
+            Inline::Image { alt, url } => images.push((alt.as_str(), url.as_str())),
+            Inline::Text { text, .. } if text.trim().is_empty() => {}
+            Inline::SoftBreak | Inline::HardBreak => {}
+            _ => return None,
+        }
+    }
+    if images.is_empty() {
+        None
+    } else {
+        Some(images)
+    }
+}
+
+struct ImageCtx {
+    tx: mpsc::Sender<ImageMsg>,
+    slots: Rc<RefCell<HashMap<u64, ImageSlot>>>,
+    next_id: Rc<Cell<u64>>,
+}
+
+struct ImageSlot {
+    stack: gtk4::Stack,
+    picture: gtk4::Picture,
+}
+
+enum ImageData {
+    /// Готовый файл (PNG/GIF/JPEG/...): декодируется GTK.
+    Encoded(Vec<u8>),
+    /// SVG, растрированный в RGBA (premultiplied): GTK не умеет SVG сам.
+    Rgba {
+        width: i32,
+        height: i32,
+        stride: usize,
+        bytes: Vec<u8>,
+    },
+}
+
+struct ImageMsg {
+    id: u64,
+    url: String,
+    data: Result<ImageData, String>,
+}
+
+fn image_widget(alt: &str, url: &str, ctx: &ImageCtx) -> gtk4::Widget {
+    let stack = gtk4::Stack::new();
+    stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+    stack.set_halign(gtk4::Align::Start);
+
+    let alt = if alt.trim().is_empty() {
+        "картинка"
+    } else {
+        alt.trim()
+    };
+    let placeholder = link_label(&format!(
+        "<a href=\"{}\">[{}]</a>",
+        escape_attr(url),
+        escape(alt)
+    ));
+    stack.add_named(&placeholder, Some("loading"));
+
+    let picture = gtk4::Picture::new();
+    picture.set_can_shrink(true);
+    picture.set_content_fit(gtk4::ContentFit::ScaleDown);
+    picture.set_halign(gtk4::Align::Start);
+    stack.add_named(&picture, Some("image"));
+    stack.set_visible_child_name("loading");
+
+    let id = ctx.next_id.get();
+    ctx.next_id.set(id + 1);
+    ctx.slots.borrow_mut().insert(
+        id,
+        ImageSlot {
+            stack: stack.clone(),
+            picture: picture.clone(),
+        },
+    );
+
+    let tx = ctx.tx.clone();
+    let url_owned = url.to_string();
+    std::thread::spawn(move || {
+        let data = fetch_image(&url_owned);
+        let _ = tx.send(ImageMsg {
+            id,
+            url: url_owned,
+            data,
+        });
+    });
+
+    stack.upcast()
+}
+
+fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
+    let slots = slots.borrow();
+    let Some(slot) = slots.get(&msg.id) else {
+        return;
+    };
+    match msg.data {
+        Ok(ImageData::Encoded(bytes)) => {
+            let bytes = gtk4::glib::Bytes::from(&bytes[..]);
+            match gtk4::gdk::Texture::from_bytes(&bytes) {
+                Ok(texture) => show_texture(slot, texture.upcast_ref()),
+                Err(err) => {
+                    crate::log::op(
+                        "README",
+                        &format!("картинка не декодирована {}: {err}", msg.url),
+                    );
+                }
+            }
+        }
+        Ok(ImageData::Rgba {
+            width,
+            height,
+            stride,
+            bytes,
+        }) => {
+            let bytes = gtk4::glib::Bytes::from(&bytes[..]);
+            let texture = gtk4::gdk::MemoryTexture::new(
+                width,
+                height,
+                gtk4::gdk::MemoryFormat::R8g8b8a8Premultiplied,
+                &bytes,
+                stride,
+            );
+            show_texture(slot, texture.upcast_ref());
+        }
+        Err(err) => {
+            crate::log::op("README", &format!("картинка не загружена {}: {err}", msg.url));
+        }
+    }
+}
+
+fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture) {
+    slot.picture.set_paintable(Some(texture));
+    slot.stack.set_visible_child_name("image");
+}
+
+fn fetch_image(url: &str) -> Result<ImageData, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("не http(s)-URL".to_string());
+    }
+    let response = ureq::get(url)
+        .timeout(Duration::from_secs(20))
+        .call()
+        .map_err(|err| err.to_string())?;
+    let mut reader = response.into_reader().take(20 * 1024 * 1024);
+    let mut data = Vec::new();
+    reader
+        .read_to_end(&mut data)
+        .map_err(|err| err.to_string())?;
+    if looks_like_svg(&data) {
+        return rasterize_svg(&data).map_err(|err| format!("SVG: {err}"));
+    }
+    Ok(ImageData::Encoded(data))
+}
+
+fn looks_like_svg(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(512)];
+    let text = String::from_utf8_lossy(head);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg"))
+}
+
+fn svg_resolver() -> &'static resvg::usvg::FontdbResolver {
+    static RESOLVER: std::sync::OnceLock<resvg::usvg::FontdbResolver> = std::sync::OnceLock::new();
+    RESOLVER.get_or_init(resvg::usvg::FontdbResolver::system)
+}
+
+fn rasterize_svg(data: &[u8]) -> Result<ImageData, String> {
+    let resolver = svg_resolver();
+    let resolvers = resvg::usvg::Resolvers {
+        font: resolver,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default(), &resolvers)
+        .map_err(|err| err.to_string())?;
+    let size = tree.size();
+    let width = size.width().ceil().max(1.0) as u32;
+    let height = size.height().ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("пустой SVG")?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Ok(ImageData::Rgba {
+        width: width as i32,
+        height: height as i32,
+        stride: width as usize * 4,
+        bytes: pixmap.data().to_vec(),
+    })
+}
+
+fn open_uri(uri: &str) {
+    if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:") {
+        let launcher = gtk4::UriLauncher::new(uri);
+        launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_attr(text: &str) -> String {
+    escape(text).replace('"', "&quot;")
+}
+
+fn install_css() {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    INSTALLED.with(|installed| {
+        if installed.get() {
+            return;
+        }
+        let Some(display) = gtk4::gdk::Display::default() else {
+            return;
+        };
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(CSS);
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        installed.set(true);
+    });
+}
+
+const CSS: &str = r#"
+.md-content { padding: 18px 26px 44px; }
+.md-code {
+  background-color: rgba(127, 127, 127, 0.12);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.md-quote {
+  border-left: 3px solid rgba(127, 127, 127, 0.35);
+  padding-left: 12px;
+}
+.md-rule { background-color: rgba(127, 127, 127, 0.25); }
+.md-cell {
+  border: 1px solid rgba(127, 127, 127, 0.3);
+  padding: 5px 9px;
+}
+.md-cell-head {
+  font-weight: bold;
+  background-color: rgba(127, 127, 127, 0.10);
+}
+.md-marker { opacity: 0.65; }
+"#;
