@@ -7,9 +7,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::cli::models::{parse_repo_total_size, parse_search_json, ModelInfo};
+use crate::cli::models::{
+    parse_repo_files_json, parse_repo_total_size, parse_search_json, ModelInfo, RepoFile,
+    SearchFilters,
+};
 use crate::cli::runner::{
-    capture, capture_cancellable, base_hf_cmd, RunnerError, SpawnedProcess,
+    base_hf_cmd, capture, capture_cancellable, CapturedOutput, RunnerError, SpawnedProcess,
 };
 
 #[derive(Debug)]
@@ -105,6 +108,66 @@ impl HfClient {
         crate::storage::model_path(&self.storage_root(), repo_id, subdir)
     }
 
+    /// Generic JSON command runner: appends `--json`, returns parsed JSON.
+    pub fn run_json(&self, args: &[&str], timeout: Duration) -> Result<serde_json::Value, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(args).arg("--json");
+        let out = capture(cmd, timeout)?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        serde_json::from_str(out.stdout.trim()).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
+    /// Generic text command runner.
+    pub fn run_text(&self, args: &[&str], timeout: Duration) -> Result<String, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(args);
+        let out = capture(cmd, timeout)?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Generic mutation command runner (non-zero exit is an error).
+    pub fn run_checked(&self, args: &[&str], timeout: Duration) -> Result<CapturedOutput, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(args);
+        let out = capture(cmd, timeout)?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        Ok(out)
+    }
+
+    /// `hf models ls <id> --recursive --json` entries.
+    pub fn list_repo_files(&self, repo_id: &str, revision: Option<&str>) -> Result<Vec<RepoFile>, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);
+        if let Some(rev) = revision {
+            if !rev.trim().is_empty() {
+                cmd.arg("--revision").arg(rev.trim());
+            }
+        }
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        parse_repo_files_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
+    /// `hf models card <id> --text` (falls back to `download README.md`).
+    pub fn fetch_model_card(&self, repo_id: &str) -> Result<String, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(["models", "card", repo_id, "--text"]);
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code == 0 && !out.stdout.trim().is_empty() {
+            return Ok(out.stdout);
+        }
+        Err(HfError::BadOutput(stderr_excerpt(&out)))
+    }
+
     /// `hf --version`
     pub fn version(&self) -> Result<String, HfError> {
         let mut cmd = self.cmd();
@@ -165,6 +228,50 @@ impl HfClient {
         parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
+    /// Search models with the full filter set used by the search page.
+    pub fn search_models_filtered(
+        &self,
+        filters: &SearchFilters,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Vec<ModelInfo>, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(["models", "ls"]);
+        let query = filters.query.trim();
+        if !query.is_empty() {
+            cmd.arg("--search").arg(query);
+        }
+        let author = filters.author.trim();
+        if !author.is_empty() {
+            cmd.arg("--author").arg(author);
+        }
+        for tag in &filters.tags {
+            let tag = tag.trim();
+            if !tag.is_empty() {
+                cmd.arg("--filter").arg(tag);
+            }
+        }
+        let np = filters.num_parameters.trim();
+        if !np.is_empty() {
+            cmd.arg("--num-parameters").arg(np);
+        }
+        if let Some(sort) = filters.sort.as_deref() {
+            if !sort.trim().is_empty() {
+                cmd.arg("--sort").arg(sort.trim());
+            }
+        }
+        let limit = filters.limit.max(1);
+        cmd.arg("--limit").arg(limit.to_string());
+        cmd.arg("--json");
+        let out = match cancel {
+            Some(c) => capture_cancellable(cmd, c, Duration::from_secs(30))?,
+            None => capture(cmd, Duration::from_secs(30))?,
+        };
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
     /// `hf models info <repo_id> --json`
     pub fn model_info(&self, repo_id: &str) -> Result<ModelInfo, HfError> {
         let mut cmd = self.cmd();
@@ -192,8 +299,12 @@ impl HfClient {
         parse_repo_total_size(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
-    /// Скачать README.md модели во временный каталог и вернуть его текст.
+    /// Fetch model README via `hf models card --text`, falling back to downloading
+    /// README.md into a temp dir for older CLI versions.
     pub fn fetch_readme(&self, repo_id: &str) -> Result<String, HfError> {
+        if let Ok(text) = self.fetch_model_card(repo_id) {
+            return Ok(text);
+        }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -260,6 +371,21 @@ impl HfClient {
         // path resumes .incomplete via Range, which pause/resume relies on.
         cmd.env("HF_HUB_DISABLE_XET", "1");
         SpawnedProcess::new(cmd).map_err(HfError::from)
+    }
+}
+
+fn stderr_excerpt(out: &CapturedOutput) -> String {
+    let msg = out
+        .stderr
+        .lines()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if msg.is_empty() {
+        format!("hf завершился с кодом {}", out.code)
+    } else {
+        msg.to_string()
     }
 }
 
@@ -482,5 +608,70 @@ mod tests {
         let client = HfClient::new(hf);
         let err = client.search_models("x", 5).unwrap_err();
         assert!(matches!(err, HfError::Exit(7)));
+    }
+
+    #[test]
+    fn search_filters_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\necho '[]'\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let filters = SearchFilters {
+            query: "llama".into(),
+            author: "meta".into(),
+            tags: vec!["text-generation".into(), "en".into()],
+            num_parameters: "min:6B,max:12B".into(),
+            sort: Some("downloads".into()),
+            limit: 15,
+        };
+        client.search_models_filtered(&filters, None).unwrap();
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("--search llama"), "{recorded}");
+        assert!(recorded.contains("--author meta"), "{recorded}");
+        assert!(recorded.contains("--filter text-generation"), "{recorded}");
+        assert!(recorded.contains("--filter en"), "{recorded}");
+        assert!(recorded.contains("--num-parameters min:6B,max:12B"), "{recorded}");
+        assert!(recorded.contains("--sort downloads"), "{recorded}");
+        assert!(recorded.contains("--limit 15"), "{recorded}");
+        assert!(recorded.contains("--json"), "{recorded}");
+    }
+
+    #[test]
+    fn list_repo_files_parses_json_and_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\necho '[{{\"path\":\"a.bin\",\"size\":10}}]'\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let files = client.list_repo_files("org/m", Some("rev1")).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.bin");
+        assert_eq!(files[0].size, Some(10));
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("--recursive"), "{recorded}");
+        assert!(recorded.contains("--revision rev1"), "{recorded}");
     }
 }
