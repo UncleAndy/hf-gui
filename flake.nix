@@ -20,11 +20,12 @@
           pkgs.pkg-config
           pkgs.gtk4
           pkgs.libadwaita
+          pkgs.webkitgtk_6_0
           pkgs.python3Packages.huggingface-hub
         ];
         env = {
-          PKG_CONFIG_PATH = "${pkgs.gtk4}/lib/pkgconfig:${pkgs.libadwaita}/lib/pkgconfig";
-          LD_LIBRARY_PATH = "${pkgs.gtk4}/lib:${pkgs.libadwaita}/lib";
+          PKG_CONFIG_PATH = "${pkgs.gtk4}/lib/pkgconfig:${pkgs.libadwaita}/lib/pkgconfig:${pkgs.webkitgtk_6_0.dev}/lib/pkgconfig";
+          LD_LIBRARY_PATH = "${pkgs.gtk4}/lib:${pkgs.libadwaita}/lib:${pkgs.webkitgtk_6_0}/lib";
         };
       };
     };
