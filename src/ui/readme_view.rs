@@ -284,25 +284,67 @@ fn paragraph_widget(runs: &[Inline], ctx: &ImageCtx) -> gtk4::Widget {
             let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
             wrapper.set_hexpand(true);
             wrapper.set_margin_bottom(10);
-            wrapper.append(&image_widget(alt, url, ctx, true));
+            wrapper.append(&image_widget(alt, url, ctx, ImagePlacement::Standalone));
             return wrapper.upcast();
         }
-        let row = gtk4::FlowBox::new();
-        row.set_selection_mode(gtk4::SelectionMode::None);
-        row.set_column_spacing(8);
-        row.set_row_spacing(8);
-        row.set_max_children_per_line(12);
-        row.set_halign(gtk4::Align::Start);
-        row.set_margin_bottom(10);
+        // Много картинок: каждая начинает отдельной строкой; мелкие
+        // собираются в общий ряд (FlowBox), крупные остаются на всю ширину.
+        let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        wrapper.set_hexpand(true);
+        wrapper.set_margin_bottom(10);
+        let group = Rc::new(ImageGroup {
+            column: wrapper.clone(),
+            flow: RefCell::new(None),
+        });
         for (alt, url) in images {
-            let widget = image_widget(alt, url, ctx, false);
-            row.insert(&widget, -1);
+            let _ = image_widget(alt, url, ctx, ImagePlacement::Grouped(group.clone()));
         }
-        return row.upcast();
+        return wrapper.upcast();
     }
+
+    let has_image = runs.iter().any(|run| matches!(run, Inline::Image { .. }));
+    if !has_image {
+        let label = label_widget(runs);
+        return label.upcast();
+    }
+
+    // Смешанный абзац: текст и картинки. Каждая картинка — отдельной
+    // строкой; крупные растягиваются по ширине текста, мелкие — натурально.
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    column.set_hexpand(true);
+    column.set_margin_bottom(10);
+    let mut text_runs: Vec<Inline> = Vec::new();
+    for run in runs {
+        match run {
+            Inline::Image { alt, url } => {
+                flush_text(&column, &mut text_runs);
+                column.append(&image_widget(alt, url, ctx, ImagePlacement::Standalone));
+            }
+            other => text_runs.push(other.clone()),
+        }
+    }
+    flush_text(&column, &mut text_runs);
+    column.upcast()
+}
+
+fn flush_text(column: &gtk4::Box, runs: &mut Vec<Inline>) {
+    if runs.is_empty() {
+        return;
+    }
+    let markup = inline_markup(runs);
+    runs.clear();
+    if markup.trim().is_empty() {
+        return;
+    }
+    let label = text_label(&markup);
+    label.set_margin_bottom(6);
+    column.append(&label);
+}
+
+fn label_widget(runs: &[Inline]) -> gtk4::Label {
     let label = text_label(&inline_markup(runs));
     label.set_margin_bottom(10);
-    label.upcast()
+    label
 }
 
 fn code_widget(text: &str) -> gtk4::Widget {
@@ -507,7 +549,20 @@ struct ImageSlot {
     stack: gtk4::Stack,
     aspect: gtk4::AspectFrame,
     picture: gtk4::Picture,
-    expand: bool,
+    group: Option<Rc<ImageGroup>>,
+    row: Option<gtk4::Box>,
+}
+
+struct ImageGroup {
+    column: gtk4::Box,
+    flow: RefCell<Option<gtk4::FlowBox>>,
+}
+
+enum ImagePlacement {
+    /// Одиночная картинка/в смешанном абзаце — отдельной строкой.
+    Standalone,
+    /// Картинка в группе: крупная остаётся строкой, мелкая уезжает в ряд.
+    Grouped(Rc<ImageGroup>),
 }
 
 enum ImageData {
@@ -528,15 +583,16 @@ struct ImageMsg {
     data: Result<ImageData, String>,
 }
 
-fn image_widget(alt: &str, url: &str, ctx: &ImageCtx, expand: bool) -> gtk4::Widget {
+fn image_widget(
+    alt: &str,
+    url: &str,
+    ctx: &ImageCtx,
+    placement: ImagePlacement,
+) -> gtk4::Widget {
     let stack = gtk4::Stack::new();
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
-    stack.set_hexpand(expand);
-    stack.set_halign(if expand {
-        gtk4::Align::Fill
-    } else {
-        gtk4::Align::Start
-    });
+    stack.set_hexpand(false);
+    stack.set_halign(gtk4::Align::Start);
 
     let alt = if alt.trim().is_empty() {
         "картинка"
@@ -554,22 +610,32 @@ fn image_widget(alt: &str, url: &str, ctx: &ImageCtx, expand: bool) -> gtk4::Wid
     picture.set_can_shrink(true);
     picture.set_content_fit(gtk4::ContentFit::Contain);
     picture.set_hexpand(true);
-    picture.set_vexpand(true);
     picture.set_halign(gtk4::Align::Fill);
     picture.set_valign(gtk4::Align::Fill);
 
-    // AspectFrame удерживает пропорции при любой ширине окна.
+    // AspectFrame держит пропорции при масштабировании по ширине.
     let aspect = gtk4::AspectFrame::new(0.5, 0.5, 1.0, false);
     aspect.set_child(Some(&picture));
-    aspect.set_hexpand(expand);
-    aspect.set_halign(if expand {
-        gtk4::Align::Fill
-    } else {
-        gtk4::Align::Start
-    });
+    aspect.set_hexpand(false);
+    aspect.set_halign(gtk4::Align::Start);
     aspect.set_valign(gtk4::Align::Start);
     stack.add_named(&aspect, Some("image"));
     stack.set_visible_child_name("loading");
+
+    let mut group = None;
+    let mut row = None;
+    let widget: gtk4::Widget = match placement {
+        ImagePlacement::Standalone => stack.clone().upcast(),
+        ImagePlacement::Grouped(handle) => {
+            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            line.set_hexpand(true);
+            line.append(&stack);
+            handle.column.append(&line);
+            group = Some(handle);
+            row = Some(line.clone());
+            line.upcast()
+        }
+    };
 
     let id = ctx.next_id.get();
     ctx.next_id.set(id + 1);
@@ -579,7 +645,8 @@ fn image_widget(alt: &str, url: &str, ctx: &ImageCtx, expand: bool) -> gtk4::Wid
             stack: stack.clone(),
             aspect: aspect.clone(),
             picture: picture.clone(),
-            expand,
+            group,
+            row,
         },
     );
 
@@ -594,7 +661,7 @@ fn image_widget(alt: &str, url: &str, ctx: &ImageCtx, expand: bool) -> gtk4::Wid
         });
     });
 
-    stack.upcast()
+    widget
 }
 
 fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
@@ -640,24 +707,51 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
 fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture) {
     let width = texture.width().max(1) as f32;
     let height = texture.height().max(1) as f32;
-    // Крупные картинки масштабируем по ширине области, мелкие (иконки,
-    // бейджи) оставляем в натуральном размере.
-    let expand = slot.expand && width >= 240.0;
+    // Всё, что больше 100x100, занимает отдельную строку и тянется по
+    // ширине зоны отрисовки текста; мелкие иконки — в натуральную величину.
+    let large = width > 100.0 && height > 100.0;
     slot.aspect.set_ratio(width / height);
-    slot.aspect.set_hexpand(expand);
-    slot.aspect.set_halign(if expand {
+    slot.aspect.set_hexpand(large);
+    slot.aspect.set_halign(if large {
         gtk4::Align::Fill
     } else {
         gtk4::Align::Start
     });
-    slot.stack.set_hexpand(expand);
-    slot.stack.set_halign(if expand {
+    slot.stack.set_hexpand(large);
+    slot.stack.set_halign(if large {
         gtk4::Align::Fill
     } else {
         gtk4::Align::Start
     });
     slot.picture.set_paintable(Some(texture));
+    if !large {
+        place_small(slot);
+    }
     slot.stack.set_visible_child_name("image");
+}
+
+/// Мелкую картинку из группы переставить в общий ряд (FlowBox).
+fn place_small(slot: &ImageSlot) {
+    let (Some(group), Some(row)) = (slot.group.as_ref(), slot.row.as_ref()) else {
+        return;
+    };
+    let mut flow_slot = group.flow.borrow_mut();
+    if flow_slot.is_none() {
+        let flow = gtk4::FlowBox::new();
+        flow.set_selection_mode(gtk4::SelectionMode::None);
+        flow.set_column_spacing(8);
+        flow.set_row_spacing(8);
+        flow.set_max_children_per_line(12);
+        flow.set_halign(gtk4::Align::Start);
+        group.column.insert_child_after(&flow, Some(row));
+        *flow_slot = Some(flow);
+    }
+    let Some(flow) = flow_slot.as_ref() else {
+        return;
+    };
+    row.remove(&slot.stack);
+    flow.insert(&slot.stack, -1);
+    group.column.remove(row);
 }
 
 fn fetch_image(url: &str) -> Result<ImageData, String> {
