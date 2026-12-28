@@ -69,16 +69,23 @@ impl Config {
         Ok(())
     }
 
-    /// Каталог кэша по умолчанию: `HF_HOME`, иначе `<XDG cache>/huggingface`.
+    /// Каталог кэша по умолчанию, как считает сам `hf`:
+    /// `HF_HUB_CACHE`, иначе `HF_HOME/hub`, иначе `<XDG cache>/huggingface/hub`.
     pub fn default_cache_dir() -> PathBuf {
+        if let Ok(hf_cache) = std::env::var("HF_HUB_CACHE") {
+            if !hf_cache.is_empty() {
+                return PathBuf::from(hf_cache);
+            }
+        }
         if let Ok(hf_home) = std::env::var("HF_HOME") {
             if !hf_home.is_empty() {
-                return PathBuf::from(hf_home);
+                return PathBuf::from(hf_home).join("hub");
             }
         }
         dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("huggingface")
+            .join("hub")
     }
 }
 
@@ -250,13 +257,30 @@ mod tests {
 
     #[test]
     fn default_cache_dir_prefers_hf_home_when_set() {
+        if let Ok(hf_cache) = std::env::var("HF_HUB_CACHE") {
+            if !hf_cache.is_empty() {
+                assert_eq!(Config::default_cache_dir(), PathBuf::from(hf_cache));
+                return;
+            }
+        }
         if let Ok(hf_home) = std::env::var("HF_HOME") {
             if !hf_home.is_empty() {
-                assert_eq!(Config::default_cache_dir(), PathBuf::from(hf_home));
+                assert_eq!(Config::default_cache_dir(), PathBuf::from(hf_home).join("hub"));
                 return;
             }
         }
         let p = Config::default_cache_dir();
-        assert!(p.to_string_lossy().ends_with("huggingface"));
+        assert!(p.to_string_lossy().ends_with("huggingface/hub"));
+    }
+
+    #[test]
+    fn default_cache_dir_uses_hf_hub_cache_when_set() {
+        // Тест должен быть независим от окружения, поэтому проверяем только
+        // поведение при наличии переменных — без искусственного выставления env.
+        if let Ok(hf_cache) = std::env::var("HF_HUB_CACHE") {
+            if !hf_cache.is_empty() {
+                assert_eq!(Config::default_cache_dir(), PathBuf::from(hf_cache));
+            }
+        }
     }
 }

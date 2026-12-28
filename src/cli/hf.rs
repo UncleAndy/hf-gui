@@ -182,10 +182,11 @@ impl HfClient {
             .ok_or_else(|| HfError::BadOutput("пустой ответ models info".into()))
     }
 
-    /// `hf cache rm model/<id>`
+    /// `hf cache rm -y model/<id>` — подтверждение удаления уже показано
+    /// в диалоге приложения, поэтому `-y` для пропуска интерактивного запроса.
     pub fn cache_rm(&self, repo_id: &str) -> Result<(), HfError> {
         let mut cmd = self.cmd();
-        cmd.args(["cache", "rm", &format!("model/{}", repo_id)]);
+        cmd.args(["cache", "rm", "-y", &format!("model/{}", repo_id)]);
         self.append_cache_dir(&mut cmd);
         let out = capture(cmd, Duration::from_secs(60))?;
         if out.code != 0 {
@@ -309,6 +310,30 @@ mod tests {
         let items = client.cache_list().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "model/a/b");
+    }
+
+    #[test]
+    fn cache_rm_passes_yes_flag_and_model_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+
+        let client = HfClient::new(hf);
+        client.cache_rm("test-org/test-model").unwrap();
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(recorded.trim(), "cache rm -y model/test-org/test-model");
     }
 
     #[test]
