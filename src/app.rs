@@ -443,6 +443,7 @@ fn handle_ui_event(
                     let stack_c = stack.clone();
                     let ui_c = ui.clone();
                     let ctx_o = ctx.clone();
+                    let window_o = ui.borrow().window.clone();
                     search_page::render_results(
                         &ui.borrow().search,
                         &status,
@@ -451,7 +452,7 @@ fn handle_ui_event(
                             on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
                         },
                         move |repo_id| {
-                            spawn_readme(ctx_o.clone(), repo_id.to_string());
+                            spawn_readme(ctx_o.clone(), &window_o, repo_id.to_string());
                         },
                     );
                 }
@@ -496,18 +497,11 @@ fn handle_ui_event(
                 log::op("README", &format!("показан: {repo_id} ({} символов)", md.len()));
                 let blocks = crate::md::parse(&md, &repo_id);
                 log::op("README", &format!("блоков: {} ({repo_id})", blocks.len()));
-                let window = ui.borrow().window.clone();
-                readme_view::show(&window, &repo_id, &blocks);
+                readme_view::set_markdown(&repo_id, &blocks);
             }
             Err(e) => {
                 log::op("README", &format!("ошибка: {repo_id} — {e}"));
-                let window = ui.borrow().window.clone();
-                let dialog = gtk4::AlertDialog::builder()
-                    .message(format!("README для «{repo_id}» недоступен"))
-                    .detail(e)
-                    .buttons(["ОК"])
-                    .build();
-                dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, |_| {});
+                readme_view::set_error(&repo_id, &e);
             }
         },
         UiEvent::SearchStarted(_, _) => {}
@@ -671,6 +665,7 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
     };
     let ctx_c = ctx.clone();
     let window = w.window.clone();
+    let window_o = window.clone();
     let ctx_o = ctx.clone();
     catalog_page::render_entries(
         &w.catalog,
@@ -680,7 +675,7 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
             confirm_delete_cache(&ctx_c, &window, id);
         },
         move |id: &str| {
-            spawn_readme(ctx_o.clone(), id.to_string());
+            spawn_readme(ctx_o.clone(), &window_o, id.to_string());
         },
     );
 }
@@ -716,6 +711,7 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
     let ui_d = ui.clone();
     let ctx_o = ctx.clone();
     let window = w.window.clone();
+    let window_o = window.clone();
     downloads_page::render_tasks(
         &w.downloads,
         &status,
@@ -727,7 +723,7 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
             confirm_delete_download(&ctx_d, &window, &ui_d, task_id);
         },
         move |repo_id: &str| {
-            spawn_readme(ctx_o.clone(), repo_id.to_string());
+            spawn_readme(ctx_o.clone(), &window_o, repo_id.to_string());
         },
     );
 }
@@ -897,8 +893,13 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     });
 }
 
-/// Загрузить README модели в фоне и показать окно с форматированным текстом.
-fn spawn_readme(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
+/// Открыть окно README сразу и загрузить текст в фоне.
+fn spawn_readme(
+    ctx: Rc<std::cell::RefCell<AppCtx>>,
+    window: &adw::ApplicationWindow,
+    repo_id: String,
+) {
+    readme_view::show_loading(window, &repo_id);
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
     log::op("README", &format!("запрос: {repo_id}"));

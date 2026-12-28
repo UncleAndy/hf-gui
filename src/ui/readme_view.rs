@@ -1,11 +1,11 @@
 //! Окно с README модели: нативная отрисовка Markdown GTK-виджетами.
 //!
-//! Без HTML-движка: блоки из `crate::md` превращаются в `GtkLabel`/`GtkGrid`/
-//! `GtkPicture` и т. п. Картинки скачиваются в фоновом потоке (`ureq`) и
-//! подставляются в окно по мере готовности. Окно изменяемое по размеру.
+//! Окно открывается сразу после щелчка: пока README скачивается, по центру
+//! показывается крутилка; затем блоки рисуются порциями (окно не блокируется).
+//! Картинки скачиваются в фоновом потоке (`ureq`) и масштабируются по ширине.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -17,8 +17,29 @@ use libadwaita::prelude::*;
 
 use crate::md::{Alert, Alignment, Block, Inline, Style};
 
-/// Показать README в отдельном изменяемом окне.
-pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, blocks: &[Block]) {
+thread_local! {
+    static WINDOWS: RefCell<HashMap<String, Rc<ReadmeWindow>>> = RefCell::new(HashMap::new());
+}
+
+struct ReadmeWindow {
+    window: adw::Window,
+    stack: gtk4::Stack,
+    content: gtk4::Box,
+    error_page: adw::StatusPage,
+    spinner: gtk4::Spinner,
+    ctx: ImageCtx,
+    queue: RefCell<VecDeque<Block>>,
+    generation: Cell<u64>,
+}
+
+/// Открыть окно README сразу (с крутилкой) — содержимое придёт позже.
+pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
+    if let Some(handle) = lookup(repo_id) {
+        handle.window.present();
+        handle.stack.set_visible_child_name("loading");
+        handle.spinner.start();
+        return;
+    }
     install_css();
 
     let title = format!("README — {repo_id}");
@@ -37,14 +58,43 @@ pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, blocks: &[Block]) {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
 
-    let scrolled = gtk4::ScrolledWindow::new();
-    scrolled.set_hexpand(true);
-    scrolled.set_vexpand(true);
-    scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    let stack = gtk4::Stack::new();
+    stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+
+    let loading = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    loading.set_halign(gtk4::Align::Center);
+    loading.set_valign(gtk4::Align::Center);
+    loading.set_hexpand(true);
+    loading.set_vexpand(true);
+    let spinner = gtk4::Spinner::new();
+    spinner.set_size_request(32, 32);
+    spinner.start();
+    let loading_label = gtk4::Label::new(Some("Загрузка README…"));
+    loading_label.add_css_class("dim-label");
+    loading.append(&spinner);
+    loading.append(&loading_label);
+    stack.add_named(&loading, Some("loading"));
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     content.add_css_class("md-content");
     content.set_halign(gtk4::Align::Fill);
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_hexpand(true);
+    scrolled.set_vexpand(true);
+    scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    let clamp = adw::Clamp::new();
+    clamp.set_maximum_size(920);
+    clamp.set_tightening_threshold(700);
+    clamp.set_child(Some(&content));
+    scrolled.set_child(Some(&clamp));
+    stack.add_named(&scrolled, Some("content"));
+
+    let error_page = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title("README недоступен")
+        .build();
+    error_page.set_vexpand(true);
+    stack.add_named(&error_page, Some("error"));
 
     let (tx, rx) = mpsc::channel::<ImageMsg>();
     let ctx = ImageCtx {
@@ -52,16 +102,30 @@ pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, blocks: &[Block]) {
         slots: Rc::new(RefCell::new(HashMap::new())),
         next_id: Rc::new(Cell::new(0)),
     };
-    render_blocks(&content, blocks, &ctx, 0);
 
-    let clamp = adw::Clamp::new();
-    clamp.set_maximum_size(920);
-    clamp.set_tightening_threshold(700);
-    clamp.set_child(Some(&content));
-    scrolled.set_child(Some(&clamp));
+    let handle = Rc::new(ReadmeWindow {
+        window: window.clone(),
+        stack: stack.clone(),
+        content,
+        error_page,
+        spinner,
+        ctx,
+        queue: RefCell::new(VecDeque::new()),
+        generation: Cell::new(0),
+    });
+    WINDOWS.with(|windows| {
+        windows.borrow_mut().insert(repo_id.to_string(), handle.clone());
+    });
+
+    let key = repo_id.to_string();
+    window.connect_destroy(move |_| {
+        WINDOWS.with(|windows| {
+            windows.borrow_mut().remove(&key);
+        });
+    });
 
     // Подставляем скачанные картинки в GTK-потоке.
-    let slots = ctx.slots.clone();
+    let slots = handle.ctx.slots.clone();
     let window_weak = window.downgrade();
     gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
         if window_weak.upgrade().is_none() {
@@ -79,9 +143,73 @@ pub fn show(parent: &adw::ApplicationWindow, repo_id: &str, blocks: &[Block]) {
         gtk4::glib::ControlFlow::Continue
     });
 
-    toolbar.set_content(Some(&scrolled));
+    stack.set_visible_child_name("loading");
+    toolbar.set_content(Some(&stack));
     window.set_content(Some(&toolbar));
     window.present();
+}
+
+/// Показать разобранный README в уже открытом окне (блоки рисуются порциями).
+pub fn set_markdown(repo_id: &str, blocks: &[Block]) {
+    let Some(handle) = lookup(repo_id) else {
+        return;
+    };
+    handle.spinner.stop();
+    while let Some(child) = handle.content.first_child() {
+        handle.content.remove(&child);
+    }
+    handle.generation.set(handle.generation.get() + 1);
+    let generation = handle.generation.get();
+    {
+        let mut queue = handle.queue.borrow_mut();
+        queue.clear();
+        queue.extend(blocks.iter().cloned());
+    }
+    handle.stack.set_visible_child_name("content");
+
+    // Первая порция — сразу, остальное — порциями по таймеру.
+    render_chunk(&handle, 8);
+    if handle.queue.borrow().is_empty() {
+        return;
+    }
+    let weak = Rc::downgrade(&handle);
+    gtk4::glib::timeout_add_local(Duration::from_millis(16), move || {
+        let Some(handle) = weak.upgrade() else {
+            return gtk4::glib::ControlFlow::Break;
+        };
+        if handle.generation.get() != generation {
+            return gtk4::glib::ControlFlow::Break;
+        }
+        render_chunk(&handle, 8);
+        if handle.queue.borrow().is_empty() {
+            gtk4::glib::ControlFlow::Break
+        } else {
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+}
+
+/// Показать ошибку загрузки в уже открытом окне.
+pub fn set_error(repo_id: &str, message: &str) {
+    let Some(handle) = lookup(repo_id) else {
+        return;
+    };
+    handle.spinner.stop();
+    handle.error_page.set_description(Some(message));
+    handle.stack.set_visible_child_name("error");
+}
+
+fn lookup(repo_id: &str) -> Option<Rc<ReadmeWindow>> {
+    WINDOWS.with(|windows| windows.borrow().get(repo_id).cloned())
+}
+
+fn render_chunk(handle: &ReadmeWindow, limit: usize) {
+    for _ in 0..limit {
+        let block = handle.queue.borrow_mut().pop_front();
+        let Some(block) = block else { break };
+        let widget = render_block(&block, &handle.ctx, 0);
+        handle.content.append(&widget);
+    }
 }
 
 fn render_blocks(container: &gtk4::Box, blocks: &[Block], ctx: &ImageCtx, depth: u32) {
@@ -151,6 +279,14 @@ fn heading_widget(level: u8, runs: &[Inline]) -> gtk4::Widget {
 
 fn paragraph_widget(runs: &[Inline], ctx: &ImageCtx) -> gtk4::Widget {
     if let Some(images) = image_only(runs) {
+        if images.len() == 1 {
+            let (alt, url) = images[0];
+            let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            wrapper.set_hexpand(true);
+            wrapper.set_margin_bottom(10);
+            wrapper.append(&image_widget(alt, url, ctx, true));
+            return wrapper.upcast();
+        }
         let row = gtk4::FlowBox::new();
         row.set_selection_mode(gtk4::SelectionMode::None);
         row.set_column_spacing(8);
@@ -159,7 +295,7 @@ fn paragraph_widget(runs: &[Inline], ctx: &ImageCtx) -> gtk4::Widget {
         row.set_halign(gtk4::Align::Start);
         row.set_margin_bottom(10);
         for (alt, url) in images {
-            let widget = image_widget(alt, url, ctx);
+            let widget = image_widget(alt, url, ctx, false);
             row.insert(&widget, -1);
         }
         return row.upcast();
@@ -369,7 +505,9 @@ struct ImageCtx {
 
 struct ImageSlot {
     stack: gtk4::Stack,
+    aspect: gtk4::AspectFrame,
     picture: gtk4::Picture,
+    expand: bool,
 }
 
 enum ImageData {
@@ -390,10 +528,15 @@ struct ImageMsg {
     data: Result<ImageData, String>,
 }
 
-fn image_widget(alt: &str, url: &str, ctx: &ImageCtx) -> gtk4::Widget {
+fn image_widget(alt: &str, url: &str, ctx: &ImageCtx, expand: bool) -> gtk4::Widget {
     let stack = gtk4::Stack::new();
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
-    stack.set_halign(gtk4::Align::Start);
+    stack.set_hexpand(expand);
+    stack.set_halign(if expand {
+        gtk4::Align::Fill
+    } else {
+        gtk4::Align::Start
+    });
 
     let alt = if alt.trim().is_empty() {
         "картинка"
@@ -409,9 +552,23 @@ fn image_widget(alt: &str, url: &str, ctx: &ImageCtx) -> gtk4::Widget {
 
     let picture = gtk4::Picture::new();
     picture.set_can_shrink(true);
-    picture.set_content_fit(gtk4::ContentFit::ScaleDown);
-    picture.set_halign(gtk4::Align::Start);
-    stack.add_named(&picture, Some("image"));
+    picture.set_content_fit(gtk4::ContentFit::Contain);
+    picture.set_hexpand(true);
+    picture.set_vexpand(true);
+    picture.set_halign(gtk4::Align::Fill);
+    picture.set_valign(gtk4::Align::Fill);
+
+    // AspectFrame удерживает пропорции при любой ширине окна.
+    let aspect = gtk4::AspectFrame::new(0.5, 0.5, 1.0, false);
+    aspect.set_child(Some(&picture));
+    aspect.set_hexpand(expand);
+    aspect.set_halign(if expand {
+        gtk4::Align::Fill
+    } else {
+        gtk4::Align::Start
+    });
+    aspect.set_valign(gtk4::Align::Start);
+    stack.add_named(&aspect, Some("image"));
     stack.set_visible_child_name("loading");
 
     let id = ctx.next_id.get();
@@ -420,7 +577,9 @@ fn image_widget(alt: &str, url: &str, ctx: &ImageCtx) -> gtk4::Widget {
         id,
         ImageSlot {
             stack: stack.clone(),
+            aspect: aspect.clone(),
             picture: picture.clone(),
+            expand,
         },
     );
 
@@ -479,6 +638,24 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
 }
 
 fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture) {
+    let width = texture.width().max(1) as f32;
+    let height = texture.height().max(1) as f32;
+    // Крупные картинки масштабируем по ширине области, мелкие (иконки,
+    // бейджи) оставляем в натуральном размере.
+    let expand = slot.expand && width >= 240.0;
+    slot.aspect.set_ratio(width / height);
+    slot.aspect.set_hexpand(expand);
+    slot.aspect.set_halign(if expand {
+        gtk4::Align::Fill
+    } else {
+        gtk4::Align::Start
+    });
+    slot.stack.set_hexpand(expand);
+    slot.stack.set_halign(if expand {
+        gtk4::Align::Fill
+    } else {
+        gtk4::Align::Start
+    });
     slot.picture.set_paintable(Some(texture));
     slot.stack.set_visible_child_name("image");
 }
