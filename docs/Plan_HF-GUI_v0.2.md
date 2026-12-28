@@ -11,7 +11,7 @@
 **Tech Stack:** Rust 2021, gtk4 0.11, libadwaita 0.9, serde/serde_json/toml, ureq/resvg (for README images only), std::thread + mpsc.
 
 **Current state (verified in code):**
-- Pages: Catalog (flat local scan of `<root>/<author>/<model>`, no nested subdirectories), Search (only `hf models ls --search <q> --limit 50 --json`), Downloads (models, `--local-dir`, progress/pause/resume, concurrency 1–3), Settings (storage dir, concurrency, HF_TOKEN in `secrets.toml`).
+- Pages: Catalog (flat local scan of `<root>/<author>/<model>`, no nested subdirectories; Phase 0 changes the new layout to `<root>/<subdir>/<model>.<author>`), Search (only `hf models ls --search <q> --limit 50 --json`), Downloads (models, `--local-dir`, progress/pause/resume, concurrency 1–3), Settings (storage dir, concurrency, HF_TOKEN in `secrets.toml`).
 - README: double-click, `hf download <id> README.md --local-dir <tmp>`, native renderer (tables, images, Ctrl+± zoom, 95% width).
 - Auth: app stores its token in `secrets.toml` and passes `HF_TOKEN` to every `hf` call; status via `hf auth whoami --json`.
 - Catalog/status: `hf --version`, `hf auth whoami`, local filesystem walk; `hf cache ls` is not used (downloads go to `--local-dir`, not the HF cache).
@@ -135,13 +135,13 @@ Estimates are rough person-days for one developer including tests; the order is 
 **Goal:** allow models to live in arbitrary nested subdirectories of the local storage root and ask the user which subdirectory to use when downloading a new model.
 
 **Behavior:**
-- The storage root (`cache_dir`, default `~/models`) keeps an arbitrary user folder tree. A model directory is `<root>/<relative_subdir>/<author>/<model>`; an empty subdir equals the current root layout `<root>/<author>/<model>`. Future datasets/spaces reuse the same mechanism with `repo_type` recorded in metadata.
+- The storage root (`cache_dir`, default `~/models`) keeps an arbitrary user folder tree. A model directory is `<root>/<relative_subdir>/<model>.<author>` (a single directory name carrying both model and author, e.g. `LLM/Qwen/Qwen2.5-7B-Instruct.Qwen`); an empty subdir means `<root>/<model>.<author>`. Future datasets/spaces reuse the same naming `<name>.<author>` with `repo_type` recorded in metadata.
 - When the user clicks "Download" on a model that is not present in the local catalog, show a modal "Choose download folder" dialog **before** enqueueing: a tree/list of existing subdirectories under the root, breadcrumbs, a "New folder…" action (one or several levels, e.g. `LLM/Qwen`), an editable relative path, and a "Download here" button. Cancel must not enqueue anything.
 - Remember the last used subdirectory per repo type as the default suggestion; add a setting "Ask for folder on new model" (default on). If the model already exists in any subdir, show its current path and offer "Resume/re-download here" or "Choose another folder" (explicit choice, no silent duplicates). Incomplete downloads always resume in the stored subdir. Reject a second active task for the same repo id unless the user explicitly chooses to replace it.
-- Persist a metadata sidecar `<model_dir>/.hf-gui.json` (`schema`, `repo_id`, `repo_type`, `revision`, `dest_subdir`, `started_at`, `completed_at`) when a download task is enqueued/started, updated on completion/failure. The scanner uses the sidecar as the source of truth for nested model directories; legacy `<root>/<author>/<model>` directories without a sidecar remain recognized by the existing two-level heuristic. Existing models are not moved automatically.
+- Persist a metadata sidecar `<model_dir>/.hf-gui.json` (`schema`, `repo_id`, `repo_type`, `revision`, `dest_subdir`, `started_at`, `completed_at`) when a download task is enqueued/started, updated on completion/failure. The scanner uses the sidecar as the source of truth for the exact `author/model` id (dot-splitting `<model>.<author>` is ambiguous when names contain dots: use the last dot as a fallback, never as the primary source for new dirs). Legacy `<root>/<author>/<model>` directories without a sidecar remain recognized by the existing two-level heuristic; existing models are not moved automatically. Add an explicit "Migrate legacy layout" action (confirmation, move `<root>/<author>/<model>` → `<root>/<subdir>/<model>.<author>`, write sidecar) rather than silent migration.
 - Catalog scanner: recursive walk of the storage root (skip hidden directories such as `.cache`/`.git` while still reading `.hf-gui.json` sidecars; protect against symlink loops), detect models by sidecar or legacy layout, compute size/date/last-modified, and detect `.incomplete` downloads. Catalog UI gets a subdirectory tree/breadcrumbs and a subdirectory filter; model cards show the local path/subdir. Downloads keep pause/resume/delete semantics (delete removes the model dir and its sidecar).
 - Validation: accept only relative paths; reject absolute paths, `..` segments, empty/`.`, reserved names and symlink escapes; normalize separators and trim spaces; allow Unicode. Reject collisions where the target dir belongs to another repo (sidecar mismatch) with a clear message. Directory creation happens off the GTK thread (in the download worker or before spawn in a worker).
-- Tests: path validation/normalization; scanner over nested/legacy/sidecar/incomplete trees; collision detection; fake-hf argv contains `--local-dir <root>/<subdir>/<author>/<model>`; headless-Wayland smoke of the dialog (open/cancel/confirm) and nested catalog listing; manual E2E: download a new model into `LLM/Qwen`, verify files/catalog/resume after cancel/delete.
+- Tests: path validation/normalization; scanner over nested/legacy/sidecar/incomplete trees; collision detection; fake-hf argv contains `--local-dir <root>/<subdir>/<model>.<author>`; headless-Wayland smoke of the dialog (open/cancel/confirm) and nested catalog listing; manual E2E: download a new model into `LLM/Qwen`, verify files/catalog/resume after cancel/delete.
 
 **Files:**
 - Modify: `src/config.rs` (`last_subdir`, `ask_subdir_on_new_model`), `src/storage.rs` (recursive scanner, sidecar, path validation), `src/downloads.rs` (`dest_subdir` in task, duplicate check), `src/ui/catalog_page.rs` (tree/breadcrumbs/filter), `src/ui/search_page.rs` and future `repo_page.rs` (invoke the dialog on Download), `src/ui/downloads_page.rs` (show subdir/full path), `src/ui/settings_page.rs`.
@@ -176,7 +176,7 @@ Estimates are rough person-days for one developer including tests; the order is 
 
 ### Phase 3 — Downloads and uploads (P1, ~4–6 days)
 
-- **3.1.** Extend the download form/task (`ui/downloads_page.rs`, `downloads.rs`): `repo_type` (model/dataset/space), `revision`, `include/exclude` (globs), `force_download`, `dry_run`, `max_workers`; invoke `hf download` with the matching flags; `--dry-run` preview; keep `--local-dir` storage; datasets/spaces use the same Phase 0 mechanism `<root>/<subdir>/<author>/<name>` with `repo_type` in the sidecar and default suggested subdirs `datasets/` and `spaces/`.
+- **3.1.** Extend the download form/task (`ui/downloads_page.rs`, `downloads.rs`): `repo_type` (model/dataset/space), `revision`, `include/exclude` (globs), `force_download`, `dry_run`, `max_workers`; invoke `hf download` with the matching flags; `--dry-run` preview; keep `--local-dir` storage; datasets/spaces use the same Phase 0 mechanism `<root>/<subdir>/<name>.<author>` with `repo_type` in the sidecar and default suggested subdirs `datasets/` and `spaces/`.
 - **3.2.** "Uploads": new page/tab (`ui/uploads_page.rs`, `ops.rs`):
   - `hf upload`: file/folder (file picker), `--type`, `--revision`, `--private`, `--include/--exclude/--delete`, `--commit-message/--commit-description`, `--create-pr`; overwrite confirm dialog; log/status/cancel;
   - `hf upload-large-folder`: folder, `--type`, `--revision`, `--private`, `--include/--exclude`, `--num-workers`, `--no-report/--no-bars`; resumable upload, best-effort progress, cancel;
@@ -186,7 +186,7 @@ Estimates are rough person-days for one developer including tests; the order is 
 
 ### Phase 4 — Local library, HF cache, auth, repository management (P1/P2, ~5–7 days)
 
-- **4.1. Local models:** keep the current `<root>/<author>/<model>` scan; add a "Files" tab/panel (local walk, sizes, dates), "Verify integrity" (`hf cache verify <id> --local-dir <dir> --json`), "Open folder" (`UriLauncher`/file manager), delete with confirmation; support `datasets/` and `spaces/` layouts from P3.
+- **4.1. Local models:** support the Phase 0 layout `<root>/<subdir>/<model>.<author>` plus legacy `<root>/<author>/<model>`; add a "Files" tab/panel (local walk, sizes, dates), "Verify integrity" (`hf cache verify <id> --local-dir <dir> --json`), "Open folder" (`UriLauncher`/file manager), delete with confirmation; support `datasets/` and `spaces/` layouts from P3.
 - **4.2. HF cache:** separate "HF Cache" page:
   - `hf cache ls --json` (+ `--revisions`, `--filter` (size/type/accessed), `--sort`, `--limit`, `--cache-dir` override from settings);
   - `hf cache rm` with multi-select, `--dry-run` and `-y` confirmation;
@@ -261,7 +261,7 @@ Estimates are rough person-days for one developer including tests; the order is 
 2. **Fake-hf integration:** argv checks for key mutations (flags, `--type`, `--revision`, `--include`, `--create-pr`, `--dry-run`, `-y`), timeouts/cancel.
 3. **Headless-Wayland smoke:** pages open, lists build, errors do not crash the app, README/card windows work; new windows close/reopen without panics.
 4. **Manual E2E checklist** (personal test namespace, no secrets in logs):
-   - download a new model into a chosen nested subdirectory (`LLM/Qwen`), verify catalog tree, resume after cancel, delete, and legacy models still listed;
+   - download a new model into a chosen nested subdirectory (`LLM/Qwen/Qwen2.5-7B-Instruct.Qwen`), verify catalog tree, resume after cancel, delete, legacy models still listed, and the optional legacy-layout migration;
    - search/filters/sorts; model/dataset/space card; files and selective download;
    - download with revision/include/exclude, dry-run; cancel;
    - file/folder upload and large-folder upload, cancel;
@@ -288,7 +288,7 @@ Estimates are rough person-days for one developer including tests; the order is 
    - Option A: include everything with confirmations/typed ids and cost warnings; pro — full coverage; con — risk of accidental spend/deletion.
    - Option B: include only safe/read-only actions, leave dangerous ones to the CLI; pro — safer; con — not "all capabilities".
    - **Recommendation:** A with strict confirmations (typed exact id for deletion, an "I understand the cost" checkbox for paid actions); blocks the scope of P4/P7.
-3. **Local library vs HF cache (P2/P4).** Keep the current `--local-dir` tree `<root>/<author>/<model>` and add a separate HF Cache page — or migrate to the HF cache (`hf cache ls/rm`)?
+3. **Local library vs HF cache (P2/P4).** Keep the local-dir library with the Phase 0 layout `<root>/<subdir>/<model>.<author>` (legacy `<root>/<author>/<model>` read-compatible) and add a separate HF Cache page — or migrate to the HF cache (`hf cache ls/rm`)?
    - Option A: keep local-dir as the primary store, HF cache as a separate page/optional download mode; pro — compatible with existing users and avoids Xet pitfalls; con — two stores.
    - Option B: migrate to the HF cache; pro — one mechanism and all `hf cache` commands; con — breaks the existing layout/scan and resume behavior.
    - **Recommendation:** A; blocks the design of P2/P4 pages.
