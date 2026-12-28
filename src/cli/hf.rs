@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::cli::models::{parse_search_json, ModelInfo};
+use crate::cli::models::{parse_repo_total_size, parse_search_json, ModelInfo};
 use crate::cli::runner::{
     capture, capture_cancellable, base_hf_cmd, RunnerError, SpawnedProcess,
 };
@@ -175,6 +175,18 @@ impl HfClient {
             .ok_or_else(|| HfError::BadOutput("пустой ответ models info".into()))
     }
 
+    /// `hf models ls <repo_id> --recursive --json` — суммарный размер всех
+    /// файлов модели (байты) для расчёта прогресса недокачанной загрузки.
+    pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code != 0 {
+            return Err(HfError::Exit(out.code));
+        }
+        parse_repo_total_size(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
     /// Запустить `hf download <id> --local-dir <корень>/<автор>/<модель>`
     /// и стримить строки stderr (tqdm-прогресс).
     ///
@@ -189,6 +201,10 @@ impl HfClient {
         cmd.arg("--local-dir").arg(&target);
         cmd.env("TQDM_POSITION", "-1");
         cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
+        // Xet-бэкенд не докачивает файл с места обрыва (начинает заново),
+        // HTTP-ветка hf докачивает .incomplete через Range — для «паузы»
+        // и продолжения загрузки это важно.
+        cmd.env("HF_HUB_DISABLE_XET", "1");
         SpawnedProcess::new(cmd).map_err(HfError::from)
     }
 }
@@ -318,7 +334,7 @@ mod tests {
         let hf = tmp.path().join("fake-hf");
         let log = tmp.path().join("args.log");
         let script = format!(
-            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\necho \"ENV:$TQDM_POSITION:$HF_HUB_DISABLE_PROGRESS_BARS\" >> \"{}\"\n",
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\necho \"ENV:$TQDM_POSITION:$HF_HUB_DISABLE_PROGRESS_BARS:$HF_HUB_DISABLE_XET\" >> \"{}\"\n",
             log.display(),
             log.display()
         );
@@ -347,7 +363,27 @@ mod tests {
             "{recorded}"
         );
         assert!(!recorded.contains("--quiet"), "quiet глушит прогресс: {recorded}");
-        assert!(recorded.contains("ENV:-1:0"), "прогресс-переменные: {recorded}");
+        assert!(recorded.contains("ENV:-1:0:1"), "прогресс-переменные: {recorded}");
+    }
+
+    #[test]
+    fn repo_total_size_passes_recursive_json_and_sums_sizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        std::fs::write(
+            &hf,
+            "#!/run/current-system/sw/bin/bash\necho '[{\"path\":\"a\",\"size\":100},{\"path\":\"d\"},{\"path\":\"b\",\"size\":23}]'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        assert_eq!(client.repo_total_size("org/name").unwrap(), 123);
     }
 
     #[test]

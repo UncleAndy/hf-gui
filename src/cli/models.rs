@@ -83,6 +83,22 @@ pub fn parse_search_json(text: &str) -> Result<Vec<ModelInfo>, ParseError> {
 }
 
 
+
+/// Суммарный размер файлов репозитория (байты) из JSON
+/// `hf models ls <id> --recursive --json` (у каталогов поля `size` нет).
+pub fn parse_repo_total_size(text: &str) -> Result<u64, ParseError> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| ParseError::InvalidJson(e.to_string()))?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| ParseError::WrongShape("ожидается массив файлов".to_string()))?;
+    let total = arr
+        .iter()
+        .filter_map(|item| item.get("size").and_then(|s| s.as_u64()))
+        .sum();
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +142,19 @@ mod tests {
     #[test]
     fn rejects_scalar_json() {
         assert!(parse_search_json("42").is_err());
+    }
+
+    #[test]
+    fn parses_repo_total_size_from_tree_json() {
+        let json = r#"[
+            {"path":"onnx"},
+            {"path":".gitattributes","size":445},
+            {"path":"model.safetensors","size":548105171},
+            {"path":"onnx/config.json","size":879}
+        ]"#;
+        assert_eq!(parse_repo_total_size(json).unwrap(), 548106495);
+        assert!(parse_repo_total_size("not json").is_err());
+        assert!(parse_repo_total_size("42").is_err());
     }
 
     #[test]

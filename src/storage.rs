@@ -123,6 +123,95 @@ pub fn scan(root: &Path) -> std::io::Result<Vec<CacheEntry>> {
     Ok(entries)
 }
 
+/// Недокачанная модель: в `<модель>/.cache/huggingface/download` остались
+/// `*.incomplete` (hf с `--local-dir` оставляет их после обрыва загрузки).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncompleteModel {
+    pub repo_id: String,
+    /// Уже скачано байт: готовые файлы (без `.cache`) + `.incomplete`.
+    pub downloaded_bytes: u64,
+    /// Число незавершённых файлов.
+    pub incomplete_files: usize,
+}
+
+fn collect_incomplete(dir: &Path, bytes: &mut u64, count: &mut usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue; };
+        let p = e.path();
+        if ft.is_dir() {
+            collect_incomplete(&p, bytes, count);
+        } else if p.extension().map(|x| x == "incomplete").unwrap_or(false) {
+            *bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            *count += 1;
+        }
+    }
+}
+
+/// Просуммировать размеры готовых файлов, пропуская служебный `.cache`.
+fn collect_done_bytes(dir: &Path, skip: &Path, bytes: &mut u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue; };
+        let p = e.path();
+        if p == skip {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_done_bytes(&p, skip, bytes);
+        } else if ft.is_file() {
+            *bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+    }
+}
+
+/// Найти в каталоге хранения недокачанные модели (`<автор>/<модель>`).
+pub fn scan_incomplete(root: &Path) -> Vec<IncompleteModel> {
+    let mut out = Vec::new();
+    if !root.is_dir() {
+        return out;
+    }
+    let Ok(authors) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for author_entry in authors.flatten() {
+        if !author_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let author = author_entry.file_name().to_string_lossy().to_string();
+        let Ok(models) = std::fs::read_dir(author_entry.path()) else {
+            continue;
+        };
+        for model_entry in models.flatten() {
+            if !model_entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let model = model_entry.file_name().to_string_lossy().to_string();
+            let model_dir = model_entry.path();
+            let dl_dir = model_dir.join(".cache").join("huggingface").join("download");
+            let mut inc_bytes = 0u64;
+            let mut inc_count = 0usize;
+            collect_incomplete(&dl_dir, &mut inc_bytes, &mut inc_count);
+            if inc_count == 0 {
+                continue;
+            }
+            let mut done_bytes = 0u64;
+            collect_done_bytes(&model_dir, &model_dir.join(".cache"), &mut done_bytes);
+            out.push(IncompleteModel {
+                repo_id: format!("{author}/{model}"),
+                downloaded_bytes: done_bytes + inc_bytes,
+                incomplete_files: inc_count,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.repo_id.cmp(&b.repo_id));
+    out
+}
+
 /// Удалить модель из каталога хранения (каталог `<корень>/<автор>/<модель>`).
 ///
 /// Удалять только записи внутри корня — при любом подозрительном id (пути
@@ -197,6 +286,47 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("no-such");
         assert!(scan(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scan_incomplete_detects_incomplete_files_and_sums_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("models");
+        // Недокачанная модель: готовый файл + .incomplete.
+        let part = root.join("org").join("partial");
+        fs::create_dir_all(part.join(".cache/huggingface/download")).unwrap();
+        fs::write(part.join("config.json"), b"{}").unwrap(); // 2 байта
+        fs::write(
+            part.join(".cache/huggingface/download/x.etag.incomplete"),
+            vec![0u8; 50],
+        )
+        .unwrap();
+        fs::write(
+            part.join(".cache/huggingface/download/x.metadata"),
+            b"hash\netag\n1",
+        )
+        .unwrap();
+        // Полная модель — без .incomplete.
+        let full = root.join("org").join("full");
+        fs::create_dir_all(full.join(".cache/huggingface/download")).unwrap();
+        fs::write(full.join("w.bin"), b"data").unwrap();
+        fs::write(
+            full.join(".cache/huggingface/download/w.bin.metadata"),
+            b"hash\netag\n1",
+        )
+        .unwrap();
+
+        let found = scan_incomplete(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].repo_id, "org/partial");
+        assert_eq!(found[0].downloaded_bytes, 2 + 50);
+        assert_eq!(found[0].incomplete_files, 1);
+    }
+
+    #[test]
+    fn scan_incomplete_missing_root_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_incomplete(&tmp.path().join("nope")).is_empty());
     }
 
     #[test]

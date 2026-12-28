@@ -462,6 +462,7 @@ fn handle_ui_event(
                     log::op("CATALOG", &format!("{} записей", entries.len()));
                     *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
                     render_catalog_filtered(ui, ctx);
+                    spawn_partial_scan(ctx.clone());
                 }
                 Err(e) => {
                     log::op("CATALOG", &format!("ошибка: {e}"));
@@ -475,6 +476,11 @@ fn handle_ui_event(
         UiEvent::CacheRerender => {
             // Успех удаления: запрашиваем свежий список.
             spawn_catalog_refresh(ctx.clone());
+        }
+        UiEvent::PartialFound(items) => {
+            log::op("DOWNLOAD", &format!("недокачанных моделей: {}", items.len()));
+            ctx.borrow_mut().download_manager.set_paused(items);
+            ui.borrow_mut().downloads_dirty = true;
         }
         UiEvent::SearchStarted(_, _) => {}
         // События менеджера обрабатываются синхронно в tick — этот arm не используется.
@@ -650,22 +656,38 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
         let mut t = Vec::new();
         t.extend(mgr.running_tasks().cloned());
         t.extend(mgr.queued_tasks().iter().cloned());
+        t.extend(mgr.paused_tasks().iter().cloned());
         t.extend(mgr.history().iter().rev().take(50).cloned());
         t
     };
-    let (running, queued, history_len) = {
+    let (running, queued, paused, history_len) = {
         let mgr = &ctx.borrow().download_manager;
-        (mgr.running_len(), mgr.queued_len(), mgr.history().len())
+        (
+            mgr.running_len(),
+            mgr.queued_len(),
+            mgr.paused_len(),
+            mgr.history().len(),
+        )
     };
     let status = format!(
-        "Активных: {} • В очереди: {} • Завершено: {}",
-        running, queued, history_len
+        "Активных: {} • В очереди: {} • На паузе: {} • Завершено: {}",
+        running, queued, paused, history_len
     );
     let ctx_c = ctx.clone();
     let ui_c = ui.clone();
-    downloads_page::render_tasks(&w.downloads, &status, &tasks, move |task_id: &str| {
-        on_cancel_clicked(&ctx_c, &ui_c, task_id);
-    });
+    let ctx_r = ctx.clone();
+    let ui_r = ui.clone();
+    downloads_page::render_tasks(
+        &w.downloads,
+        &status,
+        &tasks,
+        move |task_id: &str| {
+            on_cancel_clicked(&ctx_c, &ui_c, task_id);
+        },
+        move |task_id: &str| {
+            on_resume_clicked(&ctx_r, &ui_r, task_id);
+        },
+    );
 }
 
 /// Диалог подтверждения удаления модели из кэша.
@@ -699,6 +721,18 @@ fn on_cancel_clicked(
     task_id: &str,
 ) {
     let _ = ctx.borrow_mut().download_manager.cancel(task_id);
+    ui.borrow_mut().downloads_dirty = true;
+    render_downloads(ctx, ui);
+}
+
+/// Кнопка «Продолжить» у задачи-паузы: ставит модель в очередь на докачку.
+fn on_resume_clicked(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    task_id: &str,
+) {
+    let ok = ctx.borrow_mut().download_manager.resume_paused(task_id);
+    log::op("DOWNLOAD", &format!("кнопка Продолжить: {task_id} — {ok}"));
     ui.borrow_mut().downloads_dirty = true;
     render_downloads(ctx, ui);
 }
@@ -740,6 +774,35 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
             Err(e) => HfStatus::Error(e.to_string()),
         };
         let _ = evt_tx.send(UiEvent::HfStatusDetected(status));
+    });
+}
+
+/// Найти недокачанные модели в каталоге хранения: показать их «паузой»
+/// с прогрессом (скачанные байты / суммарный размер файлов репозитория).
+fn spawn_partial_scan(ctx: Rc<std::cell::RefCell<AppCtx>>) {
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    let client = client_for(&ctx);
+    let root = ctx.borrow().state.effective_storage_dir();
+    std::thread::spawn(move || {
+        let partials = crate::storage::scan_incomplete(&root);
+        let mut items = Vec::new();
+        for p in partials {
+            let pct = match client.repo_total_size(&p.repo_id) {
+                Ok(total) if total > 0 => {
+                    Some(((p.downloaded_bytes as f64 / total as f64) * 100.0).min(100.0))
+                }
+                _ => None,
+            };
+            log::op(
+                "DOWNLOAD",
+                &format!(
+                    "недокачано: {} ({} байт, {} файл(ов), прогресс {:?})",
+                    p.repo_id, p.downloaded_bytes, p.incomplete_files, pct
+                ),
+            );
+            items.push((p.repo_id, pct));
+        }
+        let _ = evt_tx.send(UiEvent::PartialFound(items));
     });
 }
 

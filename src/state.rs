@@ -94,6 +94,8 @@ pub enum UiEvent {
     DownloadEvent(crate::downloads::ManagerEvent),
     /// Принудительный перезапуск списка кэша (например, после удаления модели).
     CacheRerender,
+    /// Скан каталога: недокачанные модели (repo_id, прогресс в процентах).
+    PartialFound(Vec<(String, Option<f64>)>),
 }
 
 /// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.

@@ -14,6 +14,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub enum TaskStatus {
     Queued,
     Running,
+    /// Недокачанная модель на диске: показана как пауза после запуска
+    /// приложения; старт загрузки продолжает её.
+    Paused,
     Completed,
     Failed(String),
     Cancelled,
@@ -105,6 +108,8 @@ pub struct DownloadManager {
     history: Vec<DownloadTask>,
     queued: VecDeque<DownloadTask>,
     running: Vec<RunningTask>,
+    /// Недокачанные модели (найдены сканом каталога) — «пауза».
+    paused: Vec<DownloadTask>,
     max_concurrent: usize,
     /// Файл сохранения истории загрузок (если задан).
     history_file: Option<PathBuf>,
@@ -125,6 +130,7 @@ impl DownloadManager {
             history: Vec::new(),
             queued: VecDeque::new(),
             running: Vec::new(),
+            paused: Vec::new(),
             max_concurrent: max_concurrent.max(1) as usize,
             history_file: None,
         }
@@ -147,10 +153,12 @@ impl DownloadManager {
             let status = match s.status.as_str() {
                 "completed" => TaskStatus::Completed,
                 "cancelled" => TaskStatus::Cancelled,
-                "queued" | "running" => {
-                    TaskStatus::Failed("загрузка прервана (перезапуск приложения)".into())
+                "failed" => {
+                    TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "ошибка".into()))
                 }
-                _ => TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "ошибка".into())),
+                // Прерванные (queued/running) и paused не показываем как ошибку:
+                // недокачанные модели подхватываются сканом каталога в «паузу».
+                _ => continue,
             };
             let mut task = DownloadTask::new(s.id, s.repo_id);
             task.status = status;
@@ -165,14 +173,10 @@ impl DownloadManager {
         let Some(path) = &self.history_file else {
             return;
         };
-        // Сохраняем всё: историю, а также активные/в очереди — при следующем
-        // запуске они превратятся в «прервано». Иначе строка загрузки
-        // пропадает после перезапуска.
         let saved: Vec<SavedTask> = self
             .history
             .iter()
-            .chain(self.running.iter().map(|r| &r.task))
-            .chain(self.queued.iter())
+            .filter(|t| t.status.is_finished())
             .map(SavedTask::from_task)
             .collect();
         if let Some(parent) = path.parent() {
@@ -190,11 +194,54 @@ impl DownloadManager {
 
     /// Добавить задачу в очередь; вернёт id.
     pub fn add(&mut self, repo_id: String) -> String {
+        // Новая загрузка вытесняет «паузу» этой же модели.
+        self.paused.retain(|t| t.repo_id != repo_id);
         let id = new_id(&repo_id);
         log::op("DOWNLOAD", &format!("задача добавлена: {repo_id} (id={id})"));
         self.queued.push_back(DownloadTask::new(id.clone(), repo_id));
         self.persist_history();
         id
+    }
+
+    /// Задачи-«паузы» (недокачанные модели, найденные на диске).
+    pub fn paused_tasks(&self) -> &[DownloadTask] {
+        &self.paused
+    }
+
+    pub fn paused_len(&self) -> usize {
+        self.paused.len()
+    }
+
+    /// Репозиторий уже в очереди или качается?
+    pub fn has_active(&self, repo_id: &str) -> bool {
+        self.running.iter().any(|r| r.task.repo_id == repo_id)
+            || self.queued.iter().any(|t| t.repo_id == repo_id)
+    }
+
+    /// Заменить список «пауз» результатом сканирования каталога.
+    /// Активные (в очереди/качаются) репозитории пропускаются.
+    pub fn set_paused(&mut self, items: Vec<(String, Option<f64>)>) {
+        self.paused.clear();
+        for (repo_id, pct) in items {
+            if self.has_active(&repo_id) {
+                continue;
+            }
+            let mut task = DownloadTask::new(format!("paused:{repo_id}"), repo_id);
+            task.status = TaskStatus::Paused;
+            task.progress_pct = pct;
+            self.paused.push(task);
+        }
+    }
+
+    /// Продолжить недокачанную модель (из паузы) — ставит её в очередь.
+    pub fn resume_paused(&mut self, task_id: &str) -> bool {
+        if let Some(pos) = self.paused.iter().position(|t| t.id == task_id) {
+            let t = self.paused.remove(pos);
+            log::op("DOWNLOAD", &format!("продолжение: {}", t.repo_id));
+            self.add(t.repo_id);
+            return true;
+        }
+        false
     }
 
     pub fn history(&self) -> &[DownloadTask] {
@@ -223,6 +270,16 @@ impl DownloadManager {
 
     /// Отменить задачу. Возвращает true, если задача была найдена и отменена.
     pub fn cancel(&mut self, task_id: &str) -> bool {
+        // пауза — снять с паузы (убрать строку)
+        if let Some(pos) = self.paused.iter().position(|t| t.id == task_id) {
+            let mut task = self.paused.remove(pos);
+            task.status = TaskStatus::Cancelled;
+            task.finished_at = Some(SystemTime::now());
+            log::op("DOWNLOAD", &format!("снята с паузы: {task_id}"));
+            self.history.push(task);
+            self.persist_history();
+            return true;
+        }
         // пришла быть отменена из очереди
         if let Some(pos) = self.queued.iter().position(|t| t.id == task_id) {
             let mut task = self.queued.remove(pos).unwrap();
@@ -461,6 +518,7 @@ impl SavedTask {
             TaskStatus::Cancelled => "cancelled",
             TaskStatus::Queued => "queued",
             TaskStatus::Running => "running",
+            TaskStatus::Paused => "paused",
         };
         let to_secs = |s: Option<SystemTime>| -> Option<u64> {
             s.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs())
@@ -721,6 +779,57 @@ mod tests {
         let hist: Vec<_> = mgr.history().to_vec();
         let task = hist.iter().find(|t| t.id == id).unwrap();
         assert!(matches!(task.status, TaskStatus::Failed(_)));
+    }
+
+    #[test]
+    fn paused_tasks_set_and_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\nexit 0\n");
+        let mut mgr = DownloadManager::new(client, 1);
+        mgr.set_paused(vec![
+            ("org/part".to_string(), Some(37.5)),
+            ("org/no-pct".to_string(), None),
+        ]);
+        assert_eq!(mgr.paused_len(), 2);
+        let t = mgr.paused_tasks().iter().find(|t| t.repo_id == "org/part").unwrap();
+        assert_eq!(t.status, TaskStatus::Paused);
+        assert_eq!(t.progress_pct, Some(37.5));
+
+        // Старт загрузки: пауза снимается, задача уходит в очередь.
+        let id = t.id.clone();
+        assert!(mgr.resume_paused(&id));
+        assert_eq!(mgr.paused_len(), 1);
+        assert_eq!(mgr.queued_len(), 1);
+        assert!(mgr.has_active("org/part"));
+
+        // add() по тому же repo вытесняет паузу.
+        mgr.set_paused(vec![("org/dup".to_string(), Some(10.0))]);
+        mgr.add("org/dup".to_string());
+        assert_eq!(mgr.paused_len(), 0);
+    }
+
+    #[test]
+    fn interrupted_history_entries_are_skipped_on_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.json");
+        std::fs::write(
+            &path,
+            r#"[
+                {"id":"a","repo_id":"org/done","status":"completed"},
+                {"id":"b","repo_id":"org/run","status":"running"},
+                {"id":"c","repo_id":"org/q","status":"queued"},
+                {"id":"d","repo_id":"org/p","status":"paused"},
+                {"id":"e","repo_id":"org/fail","status":"failed","error":"boom"}
+            ]"#,
+        )
+        .unwrap();
+        let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\n");
+        let mut mgr = DownloadManager::new(client, 1);
+        mgr.attach_history_file(path);
+        let hist = mgr.history();
+        assert_eq!(hist.len(), 2);
+        assert!(hist.iter().any(|t| t.repo_id == "org/done" && t.status == TaskStatus::Completed));
+        assert!(hist.iter().any(|t| t.repo_id == "org/fail" && matches!(t.status, TaskStatus::Failed(_))));
     }
 
     #[test]
