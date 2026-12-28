@@ -7,6 +7,7 @@ pub mod readme_view;
 pub mod settings_page;
 pub mod sidebar;
 pub mod status_bar;
+pub mod subdir_dialog;
 pub mod token_dialog;
 
 use gtk4::prelude::*;

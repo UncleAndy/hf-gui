@@ -3,6 +3,7 @@
 use crate::cli::hf::HfClient;
 use crate::cli::runner::SpawnedProcess;
 use crate::log;
+use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
@@ -32,6 +33,10 @@ impl TaskStatus {
 pub struct DownloadTask {
     pub id: String,
     pub repo_id: String,
+    /// Relative subdirectory inside the storage root ("" = root).
+    pub dest_subdir: String,
+    /// Exact target directory captured when the task was enqueued.
+    pub target_dir: PathBuf,
     pub status: TaskStatus,
     pub progress_line: Option<String>,
     pub progress_pct: Option<f64>,
@@ -41,10 +46,12 @@ pub struct DownloadTask {
 }
 
 impl DownloadTask {
-    fn new(id: String, repo_id: String) -> Self {
+    fn new(id: String, repo_id: String, dest_subdir: String, target_dir: PathBuf) -> Self {
         Self {
             id,
             repo_id,
+            dest_subdir,
+            target_dir,
             status: TaskStatus::Queued,
             progress_line: None,
             progress_pct: None,
@@ -53,6 +60,15 @@ impl DownloadTask {
             finished_at: None,
         }
     }
+}
+
+/// Paused (incomplete) model discovered by scanning local storage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PausedTask {
+    pub repo_id: String,
+    pub progress_pct: Option<f64>,
+    pub dest_subdir: String,
+    pub target_dir: PathBuf,
 }
 
 /// События, выдаваемые менеджером на UI.
@@ -160,7 +176,13 @@ impl DownloadManager {
                 // недокачанные модели подхватываются сканом каталога в «паузу».
                 _ => continue,
             };
-            let mut task = DownloadTask::new(s.id, s.repo_id);
+            let target_dir = s
+                .target_dir
+                .as_deref()
+                .map(PathBuf::from)
+                .or_else(|| storage::model_path(&self.client.storage_root(), &s.repo_id, &s.dest_subdir).ok())
+                .unwrap_or_default();
+            let mut task = DownloadTask::new(s.id, s.repo_id, s.dest_subdir, target_dir);
             task.status = status;
             task.error = s.error;
             task.started_at = s.started_at.map(|t| UNIX_EPOCH + Duration::from_secs(t));
@@ -192,15 +214,56 @@ impl DownloadManager {
         self.max_concurrent = n.clamp(1, 3) as usize;
     }
 
-    /// Добавить задачу в очередь; вернёт id.
+    /// Enqueue a model download at the storage root (convenience wrapper).
     pub fn add(&mut self, repo_id: String) -> String {
-        // Новая загрузка вытесняет «паузу» этой же модели.
+        match self.add_with_dest(repo_id, String::new()) {
+            Ok(id) => id,
+            Err(e) => {
+                log::op("DOWNLOAD", &format!("не удалось добавить задачу: {e}"));
+                String::new()
+            }
+        }
+    }
+
+    /// Enqueue a download into a chosen relative subdirectory.
+    pub fn add_with_dest(&mut self, repo_id: String, dest_subdir: String) -> Result<String, String> {
+        let subdir = storage::normalize_subdir(&dest_subdir)?;
+        let target = storage::model_path(&self.client.storage_root(), &repo_id, &subdir)?;
+        storage::check_target_collision(&target, &repo_id)?;
+        self.enqueue_task(repo_id, subdir, target)
+    }
+
+    /// Enqueue into an explicit existing directory (used to resume legacy models).
+    pub fn add_at_path(
+        &mut self,
+        repo_id: String,
+        dest_subdir: String,
+        target_dir: PathBuf,
+    ) -> Result<String, String> {
+        let subdir = storage::normalize_subdir(&dest_subdir).unwrap_or_default();
+        self.enqueue_task(repo_id, subdir, target_dir)
+    }
+
+    fn enqueue_task(
+        &mut self,
+        repo_id: String,
+        dest_subdir: String,
+        target_dir: PathBuf,
+    ) -> Result<String, String> {
+        if self.has_active(&repo_id) {
+            return Err(format!("загрузка «{repo_id}» уже идёт или в очереди"));
+        }
+        // A new download supersedes a paused row for the same repo.
         self.paused.retain(|t| t.repo_id != repo_id);
         let id = new_id(&repo_id);
-        log::op("DOWNLOAD", &format!("задача добавлена: {repo_id} (id={id})"));
-        self.queued.push_back(DownloadTask::new(id.clone(), repo_id));
+        log::op(
+            "DOWNLOAD",
+            &format!("задача добавлена: {repo_id} -> {} (id={id})", target_dir.display()),
+        );
+        self.queued
+            .push_back(DownloadTask::new(id.clone(), repo_id, dest_subdir, target_dir));
         self.persist_history();
-        id
+        Ok(id)
     }
 
     /// Задачи-«паузы» (недокачанные модели, найденные на диске).
@@ -218,28 +281,43 @@ impl DownloadManager {
             || self.queued.iter().any(|t| t.repo_id == repo_id)
     }
 
-    /// Заменить список «пауз» результатом сканирования каталога.
-    /// Активные (в очереди/качаются) репозитории пропускаются.
-    pub fn set_paused(&mut self, items: Vec<(String, Option<f64>)>) {
+    /// Replace paused tasks with a fresh scan result.
+    /// Active repos (queued/running) are skipped.
+    pub fn set_paused(&mut self, items: Vec<PausedTask>) {
         self.paused.clear();
-        for (repo_id, pct) in items {
-            if self.has_active(&repo_id) {
+        for item in items {
+            if self.has_active(&item.repo_id) {
                 continue;
             }
-            let mut task = DownloadTask::new(format!("paused:{repo_id}"), repo_id);
+            let mut task = DownloadTask::new(
+                format!("paused:{}", item.repo_id),
+                item.repo_id,
+                item.dest_subdir,
+                item.target_dir,
+            );
             task.status = TaskStatus::Paused;
-            task.progress_pct = pct;
+            task.progress_pct = item.progress_pct;
             self.paused.push(task);
         }
     }
 
-    /// Продолжить недокачанную модель (из паузы) — ставит её в очередь.
+    /// Resume a paused incomplete model using its stored subdirectory/path.
     pub fn resume_paused(&mut self, task_id: &str) -> bool {
         if let Some(pos) = self.paused.iter().position(|t| t.id == task_id) {
             let t = self.paused.remove(pos);
             log::op("DOWNLOAD", &format!("продолжение: {}", t.repo_id));
-            self.add(t.repo_id);
-            return true;
+            match self.enqueue_task(
+                t.repo_id.clone(),
+                t.dest_subdir.clone(),
+                t.target_dir.clone(),
+            ) {
+                Ok(_) => return true,
+                Err(e) => {
+                    log::op("DOWNLOAD", &format!("ошибка продолжения: {e}"));
+                    self.paused.insert(pos, t);
+                    return false;
+                }
+            }
         }
         false
     }
@@ -492,6 +570,7 @@ impl DownloadManager {
                 rt.task.error = Some(d.clone());
                 TaskStatus::Failed(d)
             };
+            finalize_target_meta(&rt.task.target_dir);
             if let Some(e) = events {
                 let _ = e.send(ManagerEvent::Finished(rt.task.id.clone(), rt.task.status.clone()));
                 if code != 0 && looks_auth_required(&stderr_text) {
@@ -519,28 +598,78 @@ impl DownloadManager {
             // НЕ увеличиваем i — после remove следующий элемент сдвинулся влево
         }
 
-        // 3. запускаем следующие
+        // 3. start queued tasks after preparing their target directory/sidecar
         while self.running.len() < self.max_concurrent {
             let Some(mut task) = self.queued.pop_front() else { break };
-            match self.client.spawn_download(&task.repo_id) {
+            if let Err(e) = prepare_target_start(&task) {
+                task.status = TaskStatus::Failed(e.clone());
+                task.error = Some(e.clone());
+                task.finished_at = Some(SystemTime::now());
+                if let Some(ev) = events {
+                    let _ = ev.send(ManagerEvent::Finished(task.id.clone(), task.status.clone()));
+                }
+                log::op("DOWNLOAD", &format!("ошибка подготовки каталога: {} — {e}", task.repo_id));
+                self.history.push(task);
+                continue;
+            }
+            match self.client.spawn_download_to(&task.repo_id, &task.target_dir) {
                 Ok(child) => {
                     task.status = TaskStatus::Running;
                     task.started_at = Some(SystemTime::now());
                     let id = task.id.clone();
                     if let Some(e) = events { let _ = e.send(ManagerEvent::Started(id)); }
-                    log::op("DOWNLOAD", &format!("запущена: {}", task.repo_id));
+                    log::op("DOWNLOAD", &format!("запущена: {} -> {}", task.repo_id, task.target_dir.display()));
                     self.running.push(RunningTask { task, child, stderr_lines: Vec::new() });
                 }
                 Err(e) => {
                     task.status = TaskStatus::Failed(e.to_string());
                     task.error = Some(e.to_string());
                     task.finished_at = Some(SystemTime::now());
-                    if let Some(e) = events { let _ = e.send(ManagerEvent::Finished(task.id.clone(), task.status.clone())); }
+                    finalize_target_meta(&task.target_dir);
+                    if let Some(ev) = events { let _ = ev.send(ManagerEvent::Finished(task.id.clone(), task.status.clone())); }
                     log::op("DOWNLOAD", &format!("ошибка запуска: {} — {}", task.repo_id, e));
                     self.history.push(task);
                 }
             }
         }
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Create the target directory and write/update the delivery sidecar before
+/// starting `hf download`.
+fn prepare_target_start(task: &DownloadTask) -> Result<(), String> {
+    std::fs::create_dir_all(&task.target_dir).map_err(|e| {
+        format!("не удалось создать каталог {}: {e}", task.target_dir.display())
+    })?;
+    let mut meta = storage::read_meta(&task.target_dir).unwrap_or_else(|| {
+        storage::RepoMeta::new(&task.repo_id, storage::DEFAULT_REPO_TYPE, &task.dest_subdir)
+    });
+    meta.schema = storage::META_SCHEMA;
+    meta.repo_id = task.repo_id.clone();
+    meta.repo_type = storage::DEFAULT_REPO_TYPE.to_string();
+    meta.dest_subdir = task.dest_subdir.clone();
+    meta.started_at = Some(meta.started_at.unwrap_or_else(now_unix_secs));
+    meta.completed_at = None;
+    storage::write_meta(&task.target_dir, &meta).map_err(|e| {
+        format!("не удалось записать метаданные {}: {e}", task.target_dir.display())
+    })
+}
+
+fn finalize_target_meta(target_dir: &Path) {
+    let mut meta = storage::read_meta(target_dir).unwrap_or_else(|| {
+        storage::RepoMeta::new("", storage::DEFAULT_REPO_TYPE, "")
+    });
+    meta.schema = storage::META_SCHEMA;
+    meta.completed_at = Some(now_unix_secs());
+    if let Err(e) = storage::write_meta(target_dir, &meta) {
+        log::op("DOWNLOAD", &format!("не удалось обновить метаданные {}: {e}", target_dir.display()));
     }
 }
 
@@ -598,6 +727,10 @@ struct SavedTask {
     started_at: Option<u64>,
     #[serde(default)]
     finished_at: Option<u64>,
+    #[serde(default)]
+    dest_subdir: String,
+    #[serde(default)]
+    target_dir: Option<String>,
 }
 
 impl SavedTask {
@@ -620,6 +753,8 @@ impl SavedTask {
             error: t.error.clone(),
             started_at: to_secs(t.started_at),
             finished_at: to_secs(t.finished_at),
+            dest_subdir: t.dest_subdir.clone(),
+            target_dir: Some(t.target_dir.to_string_lossy().to_string()),
         }
     }
 }
@@ -665,7 +800,7 @@ mod tests {
 
     fn make_client(tmp: &tempfile::TempDir, script: &str) -> HfClient {
         let hf = make_fake_hf(tmp, script);
-        HfClient::new(hf)
+        HfClient::new(hf).with_storage_dir(Some(tmp.path().join("models")))
     }
 
     #[test]
@@ -877,8 +1012,18 @@ mod tests {
         let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\nexit 0\n");
         let mut mgr = DownloadManager::new(client, 1);
         mgr.set_paused(vec![
-            ("org/part".to_string(), Some(37.5)),
-            ("org/no-pct".to_string(), None),
+            PausedTask {
+                repo_id: "org/part".to_string(),
+                progress_pct: Some(37.5),
+                dest_subdir: "LLM".to_string(),
+                target_dir: PathBuf::from("/tmp/models/LLM/part.org"),
+            },
+            PausedTask {
+                repo_id: "org/no-pct".to_string(),
+                progress_pct: None,
+                dest_subdir: String::new(),
+                target_dir: PathBuf::from("/tmp/models/no-pct.org"),
+            },
         ]);
         assert_eq!(mgr.paused_len(), 2);
         let t = mgr.paused_tasks().iter().find(|t| t.repo_id == "org/part").unwrap();
@@ -893,7 +1038,12 @@ mod tests {
         assert!(mgr.has_active("org/part"));
 
         // add() по тому же repo вытесняет паузу.
-        mgr.set_paused(vec![("org/dup".to_string(), Some(10.0))]);
+        mgr.set_paused(vec![PausedTask {
+            repo_id: "org/dup".to_string(),
+            progress_pct: Some(10.0),
+            dest_subdir: String::new(),
+            target_dir: PathBuf::from("/tmp/models/dup.org"),
+        }]);
         mgr.add("org/dup".to_string());
         assert_eq!(mgr.paused_len(), 0);
     }
@@ -922,8 +1072,18 @@ mod tests {
         let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\n");
         let mut mgr = DownloadManager::new(client, 1);
         mgr.set_paused(vec![
-            ("org/a".to_string(), Some(5.0)),
-            ("org/b".to_string(), Some(7.0)),
+            PausedTask {
+                repo_id: "org/a".to_string(),
+                progress_pct: Some(5.0),
+                dest_subdir: String::new(),
+                target_dir: PathBuf::from("/tmp/models/a.org"),
+            },
+            PausedTask {
+                repo_id: "org/b".to_string(),
+                progress_pct: Some(7.0),
+                dest_subdir: String::new(),
+                target_dir: PathBuf::from("/tmp/models/b.org"),
+            },
         ]);
         assert_eq!(mgr.paused_len(), 2);
         // remove_task по id паузы
@@ -980,5 +1140,89 @@ mod tests {
             if Instant::now() > deadline { panic!("task not failed in time"); }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn add_with_dest_creates_sidecar_and_passes_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let args_log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" > \"{}\"\nsleep 0.05\n",
+            args_log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let storage_root = tmp.path().join("models");
+        let client = HfClient::new(hf).with_storage_dir(Some(storage_root.clone()));
+        let mut mgr = DownloadManager::new(client, 1);
+        let (tx, _rx) = mpsc::channel();
+        let id = mgr.add_with_dest("org/name".to_string(), "LLM/Qwen".to_string()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(Some(&tx));
+            std::thread::sleep(Duration::from_millis(30));
+            let hist: Vec<_> = mgr.history().to_vec();
+            if hist.iter().any(|t| t.id == id && t.status == TaskStatus::Completed) { break; }
+            if Instant::now() > deadline { panic!("task not completed in time"); }
+        }
+        let target = storage_root.join("LLM").join("Qwen").join("name.org");
+        let recorded = std::fs::read_to_string(&args_log).unwrap();
+        assert!(recorded.contains(&target.to_string_lossy().to_string()), "{recorded}");
+        let meta = storage::read_meta(&target).expect("sidecar written");
+        assert_eq!(meta.repo_id, "org/name");
+        assert_eq!(meta.dest_subdir, "LLM/Qwen");
+        assert!(meta.started_at.is_some());
+        assert!(meta.completed_at.is_some());
+    }
+
+    #[test]
+    fn add_with_dest_rejects_active_duplicate_and_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let storage_root = tmp.path().join("models");
+        let client = HfClient::new(hf).with_storage_dir(Some(storage_root.clone()));
+        let mut mgr = DownloadManager::new(client, 1);
+        let id = mgr.add_with_dest("org/dup".to_string(), "LLM".to_string()).unwrap();
+        let err = mgr.add_with_dest("org/dup".to_string(), "Other".to_string()).unwrap_err();
+        assert!(err.contains("уже"), "{err}");
+        mgr.cancel(&id);
+
+        // Collision with another repository's sidecar.
+        let foreign = storage_root.join("Other").join("dup.org");
+        storage::write_meta(&foreign, &storage::RepoMeta::new("other/one", "model", "Other")).unwrap();
+        let err = mgr.add_with_dest("org/dup".to_string(), "Other".to_string()).unwrap_err();
+        assert!(err.contains("занят"), "{err}");
+    }
+
+    #[test]
+    fn resume_paused_keeps_stored_subdir_and_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let client = make_client(&tmp, "#!/run/current-system/sw/bin/bash\nexit 0\n");
+        let mut mgr = DownloadManager::new(client, 1);
+        mgr.set_paused(vec![PausedTask {
+            repo_id: "org/part".to_string(),
+            progress_pct: Some(10.0),
+            dest_subdir: "LLM/Qwen".to_string(),
+            target_dir: PathBuf::from("/tmp/models/LLM/Qwen/part.org"),
+        }]);
+        assert!(mgr.resume_paused("paused:org/part"));
+        let task = mgr.queued_tasks().front().unwrap();
+        assert_eq!(task.dest_subdir, "LLM/Qwen");
+        assert_eq!(task.target_dir, PathBuf::from("/tmp/models/LLM/Qwen/part.org"));
     }
 }

@@ -1,7 +1,7 @@
 //! Страница настроек: каталог хранения, параллельные загрузки.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Label, Entry, Button, Orientation, SpinButton};
+use gtk4::{Box, Label, Entry, Button, CheckButton, Orientation, SpinButton};
 
 /// Виджеты страницы настроек.
 pub struct SettingsWidgets {
@@ -14,6 +14,7 @@ pub struct SettingsWidgets {
     pub token_save_btn: Button,
     pub token_clear_btn: Button,
     pub token_info: Label,
+    pub ask_subdir_check: CheckButton,
 }
 
 /// Построить страницу настроек.
@@ -103,6 +104,18 @@ pub fn build() -> (Box, SettingsWidgets) {
     conc_row.append(&conc_label);
     root.append(&conc_row);
 
+    // Ask for a download subdirectory on new models.
+    let subdir_heading = Label::new(Some("Подкаталоги каталога хранения"));
+    subdir_heading.set_halign(gtk4::Align::Start);
+    subdir_heading.add_css_class("heading");
+    root.append(&subdir_heading);
+
+    let ask_subdir_check =
+        CheckButton::with_label("Спрашивать подкаталог при загрузке новой модели");
+    ask_subdir_check.set_active(true);
+    ask_subdir_check.set_halign(gtk4::Align::Start);
+    root.append(&ask_subdir_check);
+
     // Spacer
     let spacer = gtk4::Box::new(Orientation::Vertical, 0);
     spacer.set_vexpand(true);
@@ -120,6 +133,7 @@ pub fn build() -> (Box, SettingsWidgets) {
             token_save_btn,
             token_clear_btn,
             token_info,
+            ask_subdir_check,
         },
     )
 }

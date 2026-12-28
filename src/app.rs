@@ -17,13 +17,13 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::cli::hf::{HfClient, HfError};
-use crate::cli::models::CacheEntry;
 use crate::config::{self, Config, Secrets};
-use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent};
+use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent, PausedTask};
+use crate::storage::LocalModel;
 use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, readme_view, search_page, settings_page, sidebar, token_dialog};
+use crate::ui::{catalog_page, downloads_page, readme_view, search_page, settings_page, sidebar, subdir_dialog, token_dialog};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -35,7 +35,9 @@ struct Ui {
     status_labels: Rc<std::cell::RefCell<status_bar::Labels>>,
     /// Посеты поиска — не нужны, результаты рисуются сразу.
     /// Записи кэша (по последнему полученному списку).
-    catalog_entries: std::cell::RefCell<Vec<CacheEntry>>,
+    catalog_entries: std::cell::RefCell<Vec<LocalModel>>,
+    /// Guard for programmatic catalog subdir combo updates.
+    catalog_subdir_guard: Rc<Cell<bool>>,
     /// Токен последнего дебаунс-поиска.
     search_debounce: Rc<Cell<u64>>,
     /// Флаг «программно меняем spin» (не сохранять в конфиг).
@@ -155,6 +157,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         settings: settings_w,
         status_labels: status_labels.clone(),
         catalog_entries: std::cell::RefCell::new(Vec::new()),
+        catalog_subdir_guard: Rc::new(Cell::new(false)),
         search_debounce: Rc::new(Cell::new(0)),
         spin_programmatic: Rc::new(Cell::new(false)),
         last_downloads_render: std::cell::RefCell::new(None),
@@ -260,7 +263,18 @@ fn wire_catalog(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         render_catalog_filtered(&ui_f, &ctx_f);
     });
 
-    // Ручная кнопка «Обновить».
+    // Subdirectory filter.
+    let ui_sub = ui.clone();
+    let ctx_sub = ctx.clone();
+    let guard_sub = ui.borrow().catalog_subdir_guard.clone();
+    ui.borrow().catalog.subdir_combo.connect_changed(move |_| {
+        if guard_sub.get() {
+            return;
+        }
+        render_catalog_filtered(&ui_sub, &ctx_sub);
+    });
+
+    // Manual refresh button.
     let ctx_r = ctx.clone();
     ui.borrow().catalog.refresh_btn.connect_clicked(move |_| {
         spawn_catalog_refresh(ctx_r.clone());
@@ -347,6 +361,22 @@ fn wire_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     ui.borrow().settings.token_clear_btn.connect_clicked(move |_| {
         clear_token(&ctx_c, &ui_c);
     });
+
+    // Ask-for-subdirectory setting.
+    let ui_ask = ui.clone();
+    let ctx_ask = ctx.clone();
+    let guard_ask = ui.borrow().spin_programmatic.clone();
+    let ask = ui.borrow().settings.ask_subdir_check.clone();
+    ask.connect_toggled(move |btn| {
+        if guard_ask.get() {
+            return;
+        }
+        let mut cfg = ctx_ask.borrow().state.config.clone();
+        cfg.ask_subdir_on_new_model = btn.is_active();
+        ctx_ask.borrow_mut().state.config = cfg.clone();
+        let _ = cfg.save(&Config::config_path());
+        let _ = ui_ask;
+    });
 }
 
 // ---------- helpers ----------
@@ -398,16 +428,183 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     stack.set_visible_child_name("search");
 }
 
-/// Кнопка «Скачать» в результатах поиска.
+/// Download button in search results / repo rows.
 fn on_download_clicked(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
     ui: &Rc<std::cell::RefCell<Ui>>,
     stack: &Stack,
     repo_id: &str,
 ) {
-    let _ = ctx.borrow_mut().download_manager.add(repo_id.to_string());
-    ui.borrow_mut().downloads_dirty = true;
-    stack.set_visible_child_name("downloads");
+    if ctx.borrow().download_manager.has_active(repo_id) {
+        let window = ui.borrow().window.clone();
+        show_info_dialog(
+            &window,
+            "Загрузка уже выполняется",
+            &format!("Модель «{repo_id}» уже загружается или стоит в очереди."),
+        );
+        return;
+    }
+    if let Some(model) = find_local_model(ui, ctx, repo_id) {
+        show_existing_model_dialog(ctx, ui, stack, model);
+        return;
+    }
+    let cfg = ctx.borrow().state.config.clone();
+    if cfg.ask_subdir_on_new_model {
+        let root = ctx.borrow().state.effective_storage_dir();
+        let initial = cfg.last_subdir.clone().unwrap_or_default();
+        let window = ui.borrow().window.clone();
+        let repo = repo_id.to_string();
+        let repo_cb = repo.clone();
+        let ctx_c = ctx.clone();
+        let ui_c = ui.clone();
+        let stack_c = stack.clone();
+        subdir_dialog::show(&window, &repo, &root, &initial, move |subdir| {
+            remember_subdir(&ctx_c, &subdir);
+            enqueue_download(&ctx_c, &ui_c, &stack_c, &repo_cb, &subdir);
+        });
+    } else {
+        let subdir = cfg.last_subdir.clone().unwrap_or_default();
+        enqueue_download(ctx, ui, stack, repo_id, &subdir);
+    }
+}
+
+fn find_local_model(
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    repo_id: &str,
+) -> Option<LocalModel> {
+    let ui_ref = ui.borrow();
+    let entries = ui_ref.catalog_entries.borrow();
+    if let Some(m) = entries.iter().find(|m| m.repo_id == repo_id) {
+        return Some(m.clone());
+    }
+    if !entries.is_empty() {
+        return None;
+    }
+    drop(entries);
+    drop(ui_ref);
+    let root = ctx.borrow().state.effective_storage_dir();
+    crate::storage::find_model(&root, repo_id)
+}
+
+fn remember_subdir(ctx: &Rc<std::cell::RefCell<AppCtx>>, subdir: &str) {
+    let normalized = crate::storage::normalize_subdir(subdir).unwrap_or_default();
+    let mut cfg = ctx.borrow().state.config.clone();
+    cfg.last_subdir = if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    };
+    ctx.borrow_mut().state.config = cfg.clone();
+    let _ = cfg.save(&Config::config_path());
+}
+
+fn enqueue_download(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    stack: &Stack,
+    repo_id: &str,
+    subdir: &str,
+) {
+    let result = ctx
+        .borrow_mut()
+        .download_manager
+        .add_with_dest(repo_id.to_string(), subdir.to_string());
+    match result {
+        Ok(id) => {
+            log::op(
+                "DOWNLOAD",
+                &format!("queued from UI: {repo_id} -> {subdir:?} (id={id})"),
+            );
+            ui.borrow_mut().downloads_dirty = true;
+            stack.set_visible_child_name("downloads");
+        }
+        Err(e) => {
+            log::op("DOWNLOAD", &format!("не удалось поставить задачу: {repo_id} — {e}"));
+            let window = ui.borrow().window.clone();
+            show_info_dialog(&window, "Не удалось начать загрузку", &e);
+        }
+    }
+}
+
+fn show_info_dialog(window: &adw::ApplicationWindow, title: &str, detail: &str) {
+    let dialog = gtk4::AlertDialog::builder()
+        .message(title)
+        .detail(detail)
+        .buttons(["OK"])
+        .build();
+    dialog.choose(Some(window), None::<&gio::Cancellable>, |_| {});
+}
+
+fn show_existing_model_dialog(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    stack: &Stack,
+    model: LocalModel,
+) {
+    let window = ui.borrow().window.clone();
+    let repo_id = model.repo_id.clone();
+    let detail = format!(
+        "Путь: {}\n\nДокачать/перекачать в этот каталог или выбрать другой подкаталог?",
+        model.path.display()
+    );
+    let dialog = gtk4::AlertDialog::builder()
+        .message(format!("Модель «{repo_id}» уже есть локально"))
+        .detail(detail)
+        .buttons(["Отмена", "Другой каталог", "Скачать сюда"])
+        .cancel_button(0)
+        .default_button(2)
+        .build();
+    let ctx_c = ctx.clone();
+    let ui_c = ui.clone();
+    let stack_c = stack.clone();
+    dialog.choose(Some(&window), None::<&gio::Cancellable>, move |result| match result {
+        Ok(1) => {
+            let root = ctx_c.borrow().state.effective_storage_dir();
+            let initial = ctx_c
+                .borrow()
+                .state
+                .config
+                .last_subdir
+                .clone()
+                .unwrap_or_default();
+            let window_c = ui_c.borrow().window.clone();
+            let repo_param = repo_id.clone();
+            let repo_cb = repo_id.clone();
+            let ctx_d = ctx_c.clone();
+            let ui_d = ui_c.clone();
+            let stack_d = stack_c.clone();
+            subdir_dialog::show(&window_c, &repo_param, &root, &initial, move |subdir| {
+                remember_subdir(&ctx_d, &subdir);
+                enqueue_download(&ctx_d, &ui_d, &stack_d, &repo_cb, &subdir);
+            });
+        }
+        Ok(2) => {
+            let result = if model.legacy {
+                ctx_c.borrow_mut().download_manager.add_at_path(
+                    repo_id.clone(),
+                    String::new(),
+                    model.path.clone(),
+                )
+            } else {
+                ctx_c
+                    .borrow_mut()
+                    .download_manager
+                    .add_with_dest(repo_id.clone(), model.subdir.clone())
+            };
+            match result {
+                Ok(_) => {
+                    ui_c.borrow_mut().downloads_dirty = true;
+                    stack_c.set_visible_child_name("downloads");
+                }
+                Err(e) => {
+                    let window_c = ui_c.borrow().window.clone();
+                    show_info_dialog(&window_c, "Не удалось начать загрузку", &e);
+                }
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Обработать событие из очередей воркеров.
@@ -480,6 +677,27 @@ fn handle_ui_event(
                 Ok(entries) => {
                     log::op("CATALOG", &format!("{} записей", entries.len()));
                     *ui.borrow_mut().catalog_entries.borrow_mut() = entries.clone();
+                    let mut subdirs: Vec<String> = entries
+                        .iter()
+                        .filter(|m| !m.legacy && !m.subdir.is_empty())
+                        .map(|m| m.subdir.clone())
+                        .collect();
+                    subdirs.sort();
+                    subdirs.dedup();
+                    let current = ui
+                        .borrow()
+                        .catalog
+                        .subdir_combo
+                        .active_id()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| catalog_page::ALL_SUBDIRS.to_string());
+                    {
+                        let w = ui.borrow();
+                        let guard = w.catalog_subdir_guard.clone();
+                        guard.set(true);
+                        catalog_page::update_subdirs(&w.catalog, &subdirs, &current);
+                        guard.set(false);
+                    }
                     render_catalog_filtered(ui, ctx);
                     spawn_partial_scan(ctx.clone());
                 }
@@ -520,14 +738,25 @@ fn handle_ui_event(
 }
 
 /// Требуется токен HF: запросить его в диалоге, если его ещё нет.
-fn handle_auth_required(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str, detail: &str) {
+fn handle_auth_required(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    repo_id: &str,
+    dest_subdir: &str,
+    detail: &str,
+) {
     log::op("TOKEN", &format!("требуется токен: {repo_id}"));
     let has_token = ctx.borrow().state.hf_token.is_some();
-    // Добавить репозиторий в список ожидающих повторной попытки после сохранения токена.
+    // Remember the task (with its destination folder) for retry after saving token.
     {
         let mut c = ctx.borrow_mut();
-        if !c.failed_auth_repos.iter().any(|r| r == repo_id) {
-            c.failed_auth_repos.push(repo_id.to_string());
+        if !c
+            .failed_auth_tasks
+            .iter()
+            .any(|(r, d)| r == repo_id && d == dest_subdir)
+        {
+            c.failed_auth_tasks
+                .push((repo_id.to_string(), dest_subdir.to_string()));
         }
     }
     let window = ui.borrow().window.clone();
@@ -556,14 +785,20 @@ fn apply_token(
 ) {
     log::op("TOKEN", "токен сохранён и применён");
     let _ = Secrets::save_hf_token(&Secrets::secrets_path(), Some(token));
-    let repos = {
+    let tasks = {
         let mut c = ctx.borrow_mut();
         c.state.hf_token = Some(token.to_string());
         c.download_manager.set_token(Some(token.to_string()));
-        std::mem::take(&mut c.failed_auth_repos)
+        std::mem::take(&mut c.failed_auth_tasks)
     };
-    for repo_id in repos {
-        ctx.borrow_mut().download_manager.add(repo_id);
+    for (repo_id, dest_subdir) in tasks {
+        if let Err(e) = ctx
+            .borrow_mut()
+            .download_manager
+            .add_with_dest(repo_id.clone(), dest_subdir.clone())
+        {
+            log::op("DOWNLOAD", &format!("повтор после токена не удался: {repo_id} — {e}"));
+        }
     }
     ui.borrow_mut().downloads_dirty = true;
     settings_page::update_token(&ui.borrow().settings, true, None);
@@ -579,7 +814,7 @@ fn clear_token(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<
         let mut c = ctx.borrow_mut();
         c.state.hf_token = None;
         c.download_manager.set_token(None);
-        c.failed_auth_repos.clear();
+        c.failed_auth_tasks.clear();
     }
     {
         let w = ui.borrow();
@@ -603,7 +838,7 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
 
     // 2. Опросить загрузки.
     let mut downloads_changed = false;
-    let mut auth_events: Vec<(String, String, String)> = Vec::new();
+    let mut auth_events: Vec<(String, String, String, String)> = Vec::new();
     {
         let mut c = ctx.borrow_mut();
         let before = c.download_manager.history().len();
@@ -616,13 +851,18 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
         }
         while let Ok(ev) = t_rx.try_recv() {
             if let ManagerEvent::AuthRequired(task_id, repo_id, detail) = ev {
-                auth_events.push((task_id, repo_id, detail));
+                let dest = c
+                    .download_manager
+                    .find_task(&task_id)
+                    .map(|t| t.dest_subdir.clone())
+                    .unwrap_or_default();
+                auth_events.push((task_id, repo_id, detail, dest));
             }
         }
     }
-    // Показать диалог токена (или ошибку, если токен уже есть).
-    for (_task_id, repo_id, detail) in auth_events {
-        handle_auth_required(ctx, ui, &repo_id, &detail);
+    // Show token dialog (or error if token is already set).
+    for (_task_id, repo_id, detail, dest) in auth_events {
+        handle_auth_required(ctx, ui, &repo_id, &dest, &detail);
     }
 
     // 3. Статус-бар.
@@ -656,14 +896,25 @@ fn tick(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, s
     }
 }
 
-/// Перерисовать список каталога с учётом фильтра.
+/// Re-render the catalog list honoring the text and subdirectory filters.
 fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let w = ui.borrow();
     let filter = w.catalog.filter.text().to_lowercase();
+    let selected = w
+        .catalog
+        .subdir_combo
+        .active_id()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| catalog_page::ALL_SUBDIRS.to_string());
     let all = w.catalog_entries.borrow();
-    let filtered: Vec<CacheEntry> = all
+    let filtered: Vec<LocalModel> = all
         .iter()
-        .filter(|e| filter.is_empty() || e.id.to_lowercase().contains(&filter))
+        .filter(|e| filter.is_empty() || e.repo_id.to_lowercase().contains(&filter))
+        .filter(|e| match selected.as_str() {
+            catalog_page::ALL_SUBDIRS => true,
+            catalog_page::ROOT_SUBDIR => e.subdir.is_empty(),
+            sel => e.subdir == sel || e.subdir.starts_with(&format!("{sel}/")),
+        })
         .cloned()
         .collect();
     let total = all.len();
@@ -672,6 +923,12 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
     } else {
         format!("В каталоге: {} (показано: {})", total, filtered.len())
     };
+    let breadcrumb = match selected.as_str() {
+        catalog_page::ALL_SUBDIRS => "Каталог: все подкаталоги".to_string(),
+        catalog_page::ROOT_SUBDIR => "Каталог: корень".to_string(),
+        sel => format!("Каталог: {}", sel.replace('/', " / ")),
+    };
+    w.catalog.breadcrumb.set_text(&breadcrumb);
     let ctx_c = ctx.clone();
     let window = w.window.clone();
     let window_o = window.clone();
@@ -771,11 +1028,16 @@ fn on_toggle_clicked(
     ui: &Rc<std::cell::RefCell<Ui>>,
     task_id: &str,
 ) {
-    let (status, repo) = {
+    let (status, repo, dest_subdir, target_dir) = {
         let c = ctx.borrow();
         match c.download_manager.find_task(task_id) {
-            Some(t) => (Some(t.status.clone()), t.repo_id.clone()),
-            None => (None, String::new()),
+            Some(t) => (
+                Some(t.status.clone()),
+                t.repo_id.clone(),
+                t.dest_subdir.clone(),
+                t.target_dir.clone(),
+            ),
+            None => (None, String::new(), String::new(), PathBuf::new()),
         }
     };
     match status {
@@ -789,11 +1051,27 @@ fn on_toggle_clicked(
             log::op("DOWNLOAD", &format!("запуск из паузы: {task_id} — {ok}"));
         }
         Some(_) => {
-            // Завершённая/ошибка/отменённая: убрать строку, поставить заново.
+            // Completed/failed/cancelled: remove row and re-queue at the same path.
             let removed = ctx.borrow_mut().download_manager.remove_task(task_id);
             if !repo.is_empty() {
-                ctx.borrow_mut().download_manager.add(repo.clone());
-                log::op("DOWNLOAD", &format!("перезапуск: {repo} (строка убрана: {removed})"));
+                let result = if target_dir.as_os_str().is_empty() {
+                    ctx.borrow_mut()
+                        .download_manager
+                        .add_with_dest(repo.clone(), dest_subdir.clone())
+                } else {
+                    ctx.borrow_mut().download_manager.add_at_path(
+                        repo.clone(),
+                        dest_subdir.clone(),
+                        target_dir.clone(),
+                    )
+                };
+                match result {
+                    Ok(_) => log::op(
+                        "DOWNLOAD",
+                        &format!("перезапуск: {repo} (строка убрана: {removed})"),
+                    ),
+                    Err(e) => log::op("DOWNLOAD", &format!("перезапуск не удался: {repo} — {e}")),
+                }
             }
         }
         None => {}
@@ -941,7 +1219,12 @@ fn spawn_partial_scan(ctx: Rc<std::cell::RefCell<AppCtx>>) {
                     p.repo_id, p.downloaded_bytes, p.incomplete_files, pct
                 ),
             );
-            items.push((p.repo_id, pct));
+            items.push(PausedTask {
+                repo_id: p.repo_id.clone(),
+                progress_pct: pct,
+                dest_subdir: p.subdir.clone(),
+                target_dir: p.path.clone(),
+            });
         }
         let _ = evt_tx.send(UiEvent::PartialFound(items));
     });
@@ -1024,6 +1307,7 @@ fn fill_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     let guard = w.spin_programmatic.clone();
     guard.set(true);
     w.settings.concurrency_spin.set_value(cfg.default_concurrent_downloads as f64);
+    w.settings.ask_subdir_check.set_active(cfg.ask_subdir_on_new_model);
     guard.set(false);
     let has_token = ctx.borrow().state.hf_token.is_some();
     settings_page::update_token(&w.settings, has_token, None);

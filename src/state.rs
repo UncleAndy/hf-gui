@@ -90,12 +90,12 @@ pub enum UiEvent {
     AuthChanged(AuthState),
     SearchStarted(u64, String),
     SearchDone(u64, Result<Vec<crate::cli::models::ModelInfo>, String>),
-    CacheListDone(Result<Vec<crate::cli::models::CacheEntry>, String>),
+    CacheListDone(Result<Vec<crate::storage::LocalModel>, String>),
     DownloadEvent(crate::downloads::ManagerEvent),
     /// Принудительный перезапуск списка кэша (например, после удаления модели).
     CacheRerender,
-    /// Скан каталога: недокачанные модели (repo_id, прогресс в процентах).
-    PartialFound(Vec<(String, Option<f64>)>),
+    /// Scan result: incomplete models with their target path and progress.
+    PartialFound(Vec<crate::downloads::PausedTask>),
     /// README модели загружен: (repo_id, markdown или текст ошибки).
     ReadmeLoaded(String, Result<String, String>),
 }
@@ -109,9 +109,9 @@ pub struct AppCtx {
     pub search_id: u64,
     pub current_search_cancel: Option<Arc<AtomicBool>>,
     pub need_catalog_refresh: bool,
-    /// Репозитории, чей старт упал с ошибкой авторизации — перезапустятся
-    /// после ввода токена в диалоге.
-    pub failed_auth_repos: Vec<String>,
+    /// Repositories that failed with auth errors: (repo_id, dest_subdir).
+    /// They are re-queued after the token dialog succeeds.
+    pub failed_auth_tasks: Vec<(String, String)>,
 }
 
 impl AppCtx {
@@ -125,7 +125,7 @@ impl AppCtx {
             search_id: 0,
             current_search_cancel: None,
             need_catalog_refresh: false,
-            failed_auth_repos: Vec::new(),
+            failed_auth_tasks: Vec::new(),
         }
     }
 

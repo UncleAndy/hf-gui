@@ -1,17 +1,26 @@
-//! Страница каталога: список локально загруженных моделей.
+//! Catalog page: locally stored models, subdirectory filter and actions.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Entry, Label, ListBox, Orientation, Button};
+use gtk4::{Box, Button, ComboBoxText, Entry, Label, ListBox, Orientation};
 
-/// Виджеты страницы каталога.
+use crate::storage::LocalModel;
+
+/// Combo id for "all subdirectories".
+pub const ALL_SUBDIRS: &str = "__all_subdirs__";
+/// Combo id for models stored directly in the storage root.
+pub const ROOT_SUBDIR: &str = "__root_subdir__";
+
+/// Widgets of the catalog page.
 pub struct CatalogWidgets {
     pub filter: Entry,
+    pub subdir_combo: ComboBoxText,
+    pub breadcrumb: Label,
     pub list: ListBox,
     pub status: Label,
     pub refresh_btn: Button,
 }
 
-/// Построить страницу каталога.
+/// Build the catalog page.
 pub fn build() -> (Box, CatalogWidgets) {
     let root = Box::new(Orientation::Vertical, 8);
     root.set_margin_top(8);
@@ -24,11 +33,25 @@ pub fn build() -> (Box, CatalogWidgets) {
     filter.set_placeholder_text(Some("Фильтр по имени…"));
     filter.set_hexpand(true);
     row.append(&filter);
+
+    let subdir_combo = ComboBoxText::new();
+    subdir_combo.set_size_request(220, -1);
+    subdir_combo.append(Some(ALL_SUBDIRS), "Все подкаталоги");
+    subdir_combo.append(Some(ROOT_SUBDIR), "Корень");
+    subdir_combo.set_active_id(Some(ALL_SUBDIRS));
+    row.append(&subdir_combo);
+
     let refresh_btn = Button::new();
     refresh_btn.set_label("Обновить");
     refresh_btn.add_css_class("suggested-action");
     row.append(&refresh_btn);
     root.append(&row);
+
+    let breadcrumb = Label::new(Some("Каталог: все подкаталоги"));
+    breadcrumb.set_halign(gtk4::Align::Start);
+    breadcrumb.add_css_class("hf-gui-row-meta");
+    breadcrumb.set_wrap(true);
+    root.append(&breadcrumb);
 
     let status = Label::new(Some(""));
     status.set_halign(gtk4::Align::Start);
@@ -44,12 +67,48 @@ pub fn build() -> (Box, CatalogWidgets) {
     scrolled.set_child(Some(&list));
     root.append(&scrolled);
 
-    (root, CatalogWidgets { filter, list, status, refresh_btn })
+    (
+        root,
+        CatalogWidgets {
+            filter,
+            subdir_combo,
+            breadcrumb,
+            list,
+            status,
+            refresh_btn,
+        },
+    )
 }
 
-/// Отрисовать записи кэша. callback(id) — удаление.
-pub fn render_entries<F, O>(widgets: &CatalogWidgets, status: &str, entries: &[crate::cli::models::CacheEntry], on_delete: F, on_open: O)
-where
+/// Rebuild the subdirectory dropdown while preserving the selected id.
+pub fn update_subdirs(widgets: &CatalogWidgets, subdirs: &[String], selected: &str) {
+    widgets.subdir_combo.remove_all();
+    widgets
+        .subdir_combo
+        .append(Some(ALL_SUBDIRS), "Все подкаталоги");
+    widgets.subdir_combo.append(Some(ROOT_SUBDIR), "Корень");
+    for dir in subdirs {
+        widgets.subdir_combo.append(Some(dir.as_str()), dir.as_str());
+    }
+    let keep = if selected == ALL_SUBDIRS
+        || selected == ROOT_SUBDIR
+        || subdirs.iter().any(|d| d == selected)
+    {
+        selected
+    } else {
+        ALL_SUBDIRS
+    };
+    widgets.subdir_combo.set_active_id(Some(keep));
+}
+
+/// Render catalog entries. `on_delete(id)` and `on_open(id)`.
+pub fn render_entries<F, O>(
+    widgets: &CatalogWidgets,
+    status: &str,
+    entries: &[LocalModel],
+    on_delete: F,
+    on_open: O,
+) where
     F: Fn(&str) + Clone + 'static,
     O: Fn(&str) + Clone + 'static,
 {
@@ -65,7 +124,7 @@ where
 
         let texts = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         texts.set_hexpand(true);
-        let title = Label::new(Some(&e.id));
+        let title = Label::new(Some(&e.repo_id));
         title.set_halign(gtk4::Align::Start);
         title.add_css_class("hf-gui-row-title");
         title.set_wrap(true);
@@ -73,27 +132,37 @@ where
 
         let mut meta = String::new();
         if let Some(size) = e.size_bytes {
-            meta.push_str(&format!("{}", format_size(size)));
+            meta.push_str(&format_size(size));
         }
-        if !e.refs.is_empty() {
-            if !meta.is_empty() { meta.push_str(" • "); }
-            meta.push_str(&e.refs.join(","));
+        let location = if e.legacy {
+            "legacy".to_string()
+        } else if e.subdir.is_empty() {
+            "корень".to_string()
+        } else {
+            e.subdir.clone()
+        };
+        if !meta.is_empty() {
+            meta.push_str(" • ");
+        }
+        meta.push_str(&format!("папка: {location}"));
+        if e.incomplete {
+            meta.push_str(" • недокачано");
         }
         if let Some(t) = &e.last_modified {
-            if !meta.is_empty() { meta.push_str(" • "); }
+            meta.push_str(" • ");
             meta.push_str(t);
         }
-        if !meta.is_empty() {
-            let meta_label = Label::new(Some(&meta));
-            meta_label.set_halign(gtk4::Align::Start);
-            meta_label.add_css_class("hf-gui-row-meta");
-            meta_label.set_wrap(true);
-            texts.append(&meta_label);
-        }
+        let meta_label = Label::new(Some(&meta));
+        meta_label.set_halign(gtk4::Align::Start);
+        meta_label.add_css_class("hf-gui-row-meta");
+        meta_label.set_wrap(true);
+        meta_label.set_tooltip_text(Some(&e.path.display().to_string()));
+        texts.append(&meta_label);
         row.append(&texts);
-        // Двойной щелчок по названию — окно с README модели.
+
+        // Double click opens the model README.
         let on_open_row = on_open.clone();
-        let open_id = e.id.clone();
+        let open_id = e.repo_id.clone();
         super::on_double_click(&texts, move || on_open_row(&open_id));
 
         let del = Button::new();
@@ -101,7 +170,7 @@ where
         del.add_css_class("destructive-action");
         del.set_valign(gtk4::Align::Center);
         let on_delete_btn = on_delete.clone();
-        let entry_id = e.id.clone();
+        let entry_id = e.repo_id.clone();
         del.connect_clicked(move |_| on_delete_btn(&entry_id));
         row.append(&del);
 
@@ -115,7 +184,7 @@ pub fn clear_list(widgets: &CatalogWidgets) {
     }
 }
 
-/// Человекочитаемый размер.
+/// Human-readable byte size.
 pub fn format_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000_000 {
         format!("{:.1} TB", bytes as f64 / 1_000_000_000_000.0)

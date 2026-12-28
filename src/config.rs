@@ -4,11 +4,21 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_ask_subdir_on_new_model() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
     pub cache_dir: Option<PathBuf>,
     pub default_concurrent_downloads: u32,
     pub last_search_query: Option<String>,
+    /// Last used download subdirectory (model downloads).
+    #[serde(default)]
+    pub last_subdir: Option<String>,
+    /// Ask for a download subdirectory when downloading a new model.
+    #[serde(default = "default_ask_subdir_on_new_model")]
+    pub ask_subdir_on_new_model: bool,
 }
 
 impl Default for Config {
@@ -17,6 +27,8 @@ impl Default for Config {
             cache_dir: None,
             default_concurrent_downloads: 1,
             last_search_query: None,
+            last_subdir: None,
+            ask_subdir_on_new_model: true,
         }
     }
 }
@@ -201,9 +213,25 @@ mod tests {
         cfg.cache_dir = Some(dir.path().join("cache"));
         cfg.default_concurrent_downloads = 2;
         cfg.last_search_query = Some("bert".to_string());
+        cfg.last_subdir = Some("LLM/Qwen".to_string());
+        cfg.ask_subdir_on_new_model = false;
         cfg.save(&path).unwrap();
         let loaded = Config::load(&path);
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn config_missing_new_fields_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.toml");
+        fs::write(
+            &path,
+            "default_concurrent_downloads = 1\nlast_search_query = \"bert\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&path);
+        assert_eq!(cfg.last_subdir, None);
+        assert!(cfg.ask_subdir_on_new_model);
     }
 
     #[test]

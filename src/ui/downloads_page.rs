@@ -112,6 +112,14 @@ pub fn render_tasks<T, D, O>(
         }
         content.append(&texts);
 
+        if !t.target_dir.as_os_str().is_empty() {
+            let path_label = Label::new(Some(&format!("Папка: {}", t.target_dir.display())));
+            path_label.set_halign(gtk4::Align::Start);
+            path_label.add_css_class("hf-gui-row-meta");
+            path_label.set_wrap(true);
+            content.append(&path_label);
+        }
+
         // Полоска прогресса для активных и приостановленных загрузок.
         if matches!(t.status, TaskStatus::Running | TaskStatus::Paused) {
             let bar = ProgressBar::new();

@@ -95,9 +95,14 @@ impl HfClient {
             .unwrap_or_else(crate::storage::default_storage_dir)
     }
 
-    /// Целевой каталог модели: `<корень>/<автор>/<модель>`.
+    /// Target directory at the storage root: `<root>/<model>.<author>`.
     pub fn target_dir(&self, repo_id: &str) -> PathBuf {
         crate::storage::target_dir(&self.storage_root(), repo_id)
+    }
+
+    /// Target directory inside a user subdirectory: `<root>/<subdir>/<model>.<author>`.
+    pub fn target_dir_with_subdir(&self, repo_id: &str, subdir: &str) -> Result<PathBuf, String> {
+        crate::storage::model_path(&self.storage_root(), repo_id, subdir)
     }
 
     /// `hf --version`
@@ -229,23 +234,30 @@ impl HfClient {
         result
     }
 
-    /// Запустить `hf download <id> --local-dir <корень>/<автор>/<модель>`
-    /// и стримить строки stderr (tqdm-прогресс).
+    /// Run `hf download <id> --local-dir <root>/<model>.<author>` and stream
+    /// stderr progress lines.
     ///
-    /// Без `--quiet`: он в hf 1.16 выключает прогресс-бар (Output::set_mode(quiet)
-    /// -> disable_progress_bars()). Дополнительно tqdm отключается при не-TTY
-    /// stderr — лечится `TQDM_POSITION=-1`; `HF_HUB_DISABLE_PROGRESS_BARS=0`
-    /// запрещает hf программно выключать прогресс.
+    /// No `--quiet`: in hf 1.16 it disables the progress bar. tqdm also turns
+    /// itself off when stderr is not a TTY, so set `TQDM_POSITION=-1` and
+    /// `HF_HUB_DISABLE_PROGRESS_BARS=0`.
     pub fn spawn_download(&self, repo_id: &str) -> Result<SpawnedProcess, HfError> {
         let target = self.target_dir(repo_id);
+        self.spawn_download_to(repo_id, &target)
+    }
+
+    /// Run `hf download` into an explicit target directory.
+    pub fn spawn_download_to(
+        &self,
+        repo_id: &str,
+        target: &std::path::Path,
+    ) -> Result<SpawnedProcess, HfError> {
         let mut cmd = self.cmd();
         cmd.arg("download").arg(repo_id);
-        cmd.arg("--local-dir").arg(&target);
+        cmd.arg("--local-dir").arg(target);
         cmd.env("TQDM_POSITION", "-1");
         cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
-        // Xet-бэкенд не докачивает файл с места обрыва (начинает заново),
-        // HTTP-ветка hf докачивает .incomplete через Range — для «паузы»
-        // и продолжения загрузки это важно.
+        // The Xet backend restarts a file after an interruption; the HTTP
+        // path resumes .incomplete via Range, which pause/resume relies on.
         cmd.env("HF_HUB_DISABLE_XET", "1");
         SpawnedProcess::new(cmd).map_err(HfError::from)
     }
@@ -355,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn target_dir_places_model_under_author() {
+    fn target_dir_uses_model_dot_author_layout() {
         let tmp = tempfile::tempdir().unwrap();
         let hf = tmp.path().join("fake-hf");
         std::fs::write(&hf, "#!/run/current-system/sw/bin/bash\n").unwrap();
@@ -363,11 +375,19 @@ mod tests {
         let target = client.target_dir("systran/faster-whisper-base");
         assert_eq!(
             target,
-            tmp.path().join("models").join("systran").join("faster-whisper-base")
+            tmp.path().join("models").join("faster-whisper-base.systran")
         );
-        // префикс model/ отбрасывается
+        // model/ prefix is stripped
         let target2 = client.target_dir("model/systran/faster-whisper-base");
         assert_eq!(target2, target);
+        // explicit subdirectory
+        let nested = client
+            .target_dir_with_subdir("systran/faster-whisper-base", "LLM/Qwen")
+            .unwrap();
+        assert_eq!(
+            nested,
+            tmp.path().join("models").join("LLM").join("Qwen").join("faster-whisper-base.systran")
+        );
     }
 
     #[test]
@@ -401,7 +421,7 @@ mod tests {
         assert!(recorded.contains("download"), "{recorded}");
         assert!(recorded.contains("org/name"), "{recorded}");
         assert!(
-            recorded.contains(&storage.join("org").join("name").to_string_lossy().to_string()),
+            recorded.contains(&storage.join("name.org").to_string_lossy().to_string()),
             "{recorded}"
         );
         assert!(!recorded.contains("--quiet"), "quiet глушит прогресс: {recorded}");
