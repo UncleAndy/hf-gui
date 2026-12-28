@@ -101,6 +101,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         tx,
         slots: Rc::new(RefCell::new(HashMap::new())),
         next_id: Rc::new(Cell::new(0)),
+        width: Rc::new(Cell::new(0)),
     };
 
     let handle = Rc::new(ReadmeWindow {
@@ -119,13 +120,25 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
 
     let key = repo_id.to_string();
     window.connect_destroy(move |_| {
-        WINDOWS.with(|windows| {
+        // При выходе приложения TLS-реестр уже может быть разрушен —
+        // обращение к нему в этот момент паникует, поэтому try_with.
+        let _ = WINDOWS.try_with(|windows| {
             windows.borrow_mut().remove(&key);
         });
     });
 
+    // При изменении ширины зоны текста пересчитываем размеры крупных картинок.
+    let width_for_notify = handle.ctx.width.clone();
+    let slots_for_notify = handle.ctx.slots.clone();
+    handle.content.connect_notify_local(Some("width"), move |widget, _| {
+        let width = widget.width();
+        width_for_notify.set(width);
+        rescale_all(&slots_for_notify, width);
+    });
+
     // Подставляем скачанные картинки в GTK-потоке.
     let slots = handle.ctx.slots.clone();
+    let width_for_images = handle.ctx.width.clone();
     let window_weak = window.downgrade();
     gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
         if window_weak.upgrade().is_none() {
@@ -133,7 +146,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
         }
         loop {
             match rx.try_recv() {
-                Ok(msg) => apply_image(msg, &slots),
+                Ok(msg) => apply_image(msg, &slots, &width_for_images),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return gtk4::glib::ControlFlow::Break;
@@ -200,7 +213,10 @@ pub fn set_error(repo_id: &str, message: &str) {
 }
 
 fn lookup(repo_id: &str) -> Option<Rc<ReadmeWindow>> {
-    WINDOWS.with(|windows| windows.borrow().get(repo_id).cloned())
+    WINDOWS
+        .try_with(|windows| windows.borrow().get(repo_id).cloned())
+        .ok()
+        .flatten()
 }
 
 fn render_chunk(handle: &ReadmeWindow, limit: usize) {
@@ -543,6 +559,7 @@ struct ImageCtx {
     tx: mpsc::Sender<ImageMsg>,
     slots: Rc<RefCell<HashMap<u64, ImageSlot>>>,
     next_id: Rc<Cell<u64>>,
+    width: Rc<Cell<i32>>,
 }
 
 struct ImageSlot {
@@ -551,6 +568,8 @@ struct ImageSlot {
     picture: gtk4::Picture,
     group: Option<Rc<ImageGroup>>,
     row: Option<gtk4::Box>,
+    ratio: Cell<f32>,
+    large: Cell<bool>,
 }
 
 struct ImageGroup {
@@ -647,6 +666,8 @@ fn image_widget(
             picture: picture.clone(),
             group,
             row,
+            ratio: Cell::new(1.0),
+            large: Cell::new(false),
         },
     );
 
@@ -664,7 +685,11 @@ fn image_widget(
     widget
 }
 
-fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
+fn apply_image(
+    msg: ImageMsg,
+    slots: &RefCell<HashMap<u64, ImageSlot>>,
+    content_width: &Cell<i32>,
+) {
     let slots = slots.borrow();
     let Some(slot) = slots.get(&msg.id) else {
         return;
@@ -673,7 +698,7 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
         Ok(ImageData::Encoded(bytes)) => {
             let bytes = gtk4::glib::Bytes::from(&bytes[..]);
             match gtk4::gdk::Texture::from_bytes(&bytes) {
-                Ok(texture) => show_texture(slot, texture.upcast_ref()),
+                Ok(texture) => show_texture(slot, texture.upcast_ref(), content_width.get()),
                 Err(err) => {
                     crate::log::op(
                         "README",
@@ -696,7 +721,7 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
                 &bytes,
                 stride,
             );
-            show_texture(slot, texture.upcast_ref());
+            show_texture(slot, texture.upcast_ref(), content_width.get());
         }
         Err(err) => {
             crate::log::op("README", &format!("картинка не загружена {}: {err}", msg.url));
@@ -704,12 +729,14 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>) {
     }
 }
 
-fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture) {
+fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture, content_width: i32) {
     let width = texture.width().max(1) as f32;
     let height = texture.height().max(1) as f32;
     // Всё, что больше 100x100, занимает отдельную строку и тянется по
     // ширине зоны отрисовки текста; мелкие иконки — в натуральную величину.
     let large = width > 100.0 && height > 100.0;
+    slot.ratio.set(width / height);
+    slot.large.set(large);
     slot.aspect.set_ratio(width / height);
     slot.aspect.set_hexpand(large);
     slot.aspect.set_halign(if large {
@@ -723,11 +750,39 @@ fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture) {
     } else {
         gtk4::Align::Start
     });
+    apply_image_size(slot, content_width);
     slot.picture.set_paintable(Some(texture));
     if !large {
         place_small(slot);
     }
     slot.stack.set_visible_child_name("image");
+    crate::log::op(
+        "README",
+        &format!(
+            "картинка {}x{} — {}",
+            texture.width(),
+            texture.height(),
+            if large { "по ширине текста" } else { "натурально" }
+        ),
+    );
+}
+
+/// Задать размер картинки: крупная — ровно по ширине зоны текста,
+/// мелкая — натуральный.
+fn apply_image_size(slot: &ImageSlot, content_width: i32) {
+    if slot.large.get() && content_width > 40 {
+        let width = content_width;
+        let height = (content_width as f32 / slot.ratio.get().max(0.01)).round() as i32;
+        slot.picture.set_size_request(width, height.max(1));
+    } else {
+        slot.picture.set_size_request(-1, -1);
+    }
+}
+
+fn rescale_all(slots: &Rc<RefCell<HashMap<u64, ImageSlot>>>, content_width: i32) {
+    for slot in slots.borrow().values() {
+        apply_image_size(slot, content_width);
+    }
 }
 
 /// Мелкую картинку из группы переставить в общий ряд (FlowBox).
