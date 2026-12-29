@@ -34,21 +34,21 @@ pub fn build() -> (Box, CatalogWidgets) {
 
     let row = Box::new(Orientation::Horizontal, 8);
     let filter = Entry::new();
-    filter.set_placeholder_text(Some("Фильтр по имени…"));
+    filter.set_placeholder_text(Some("Filter by name…"));
     filter.set_hexpand(true);
     row.append(&filter);
     let refresh_btn = Button::new();
-    refresh_btn.set_label("Обновить");
+    refresh_btn.set_label("Refresh");
     refresh_btn.add_css_class("suggested-action");
     row.append(&refresh_btn);
     root.append(&row);
 
     let nav_row = Box::new(Orientation::Horizontal, 8);
     let back_btn = Button::new();
-    back_btn.set_label("Назад");
+    back_btn.set_label("Back");
     back_btn.set_sensitive(false);
     nav_row.append(&back_btn);
-    let breadcrumb = Label::new(Some("Каталог"));
+    let breadcrumb = Label::new(Some("Catalog"));
     breadcrumb.set_halign(gtk4::Align::Start);
     breadcrumb.set_hexpand(true);
     breadcrumb.add_css_class("hf-gui-row-meta");
@@ -129,9 +129,9 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         title.set_wrap(true);
         texts.append(&title);
 
-        let mut meta = "папка".to_string();
+        let mut meta = "folder".to_string();
         meta.push_str(&format!(
-            " • моделей: {} • вложенных папок: {}",
+            " • models: {} • nested folders: {}",
             folder.model_count, folder.folder_count
         ));
         let meta_label = Label::new(Some(&meta));
@@ -156,7 +156,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         }
 
         let open_btn = Button::new();
-        open_btn.set_label("Открыть");
+        open_btn.set_label("Open");
         open_btn.set_valign(gtk4::Align::Center);
         let cb = on_folder.clone();
         let path = folder.path.clone();
@@ -189,16 +189,16 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         let location = if e.legacy {
             "legacy".to_string()
         } else if e.subdir.is_empty() {
-            "корень".to_string()
+            "root".to_string()
         } else {
             e.subdir.clone()
         };
         if !meta.is_empty() {
             meta.push_str(" • ");
         }
-        meta.push_str(&format!("папка: {location}"));
+        meta.push_str(&format!("folder: {location}"));
         if e.incomplete {
-            meta.push_str(" • недокачано");
+            meta.push_str(" • incomplete");
         }
         if let Some(t) = &e.last_modified {
             meta.push_str(" • ");
@@ -218,7 +218,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         super::on_double_click(&texts, move || on_open_row(&open_id));
 
         let files_btn = Button::new();
-        files_btn.set_label("Файлы");
+        files_btn.set_label("Files");
         files_btn.set_valign(gtk4::Align::Center);
         let on_files_btn = on_files.clone();
         let files_id = e.repo_id.clone();
@@ -226,7 +226,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         row.append(&files_btn);
 
         let folder_btn = Button::new();
-        folder_btn.set_label("Папка");
+        folder_btn.set_label("Folder");
         folder_btn.set_valign(gtk4::Align::Center);
         let on_folder_btn = on_open_folder.clone();
         let folder_path = e.path.display().to_string();
@@ -234,7 +234,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         row.append(&folder_btn);
 
         let verify_btn = Button::new();
-        verify_btn.set_label("Проверить");
+        verify_btn.set_label("Verify");
         verify_btn.set_valign(gtk4::Align::Center);
         let on_verify_btn = on_verify.clone();
         let verify_id = e.repo_id.clone();
@@ -242,7 +242,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         row.append(&verify_btn);
 
         let details = Button::new();
-        details.set_label("Открыть");
+        details.set_label("Open");
         details.set_valign(gtk4::Align::Center);
         let on_details_btn = on_details.clone();
         let details_id = e.repo_id.clone();
@@ -250,7 +250,7 @@ pub fn render_view<F, P, D, O, OF, V, FL>(
         row.append(&details);
 
         let del = Button::new();
-        del.set_label("Удалить");
+        del.set_label("Delete");
         del.add_css_class("destructive-action");
         del.set_valign(gtk4::Align::Center);
         let on_delete_btn = on_delete.clone();

@@ -34,7 +34,7 @@ pub fn build() -> (Box, MetaWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("CLI: диагностика, skills, расширения"));
+    let heading = Label::new(Some("CLI: diagnostics, skills, extensions"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
@@ -44,16 +44,16 @@ pub fn build() -> (Box, MetaWidgets) {
     env_btn.set_label("hf env");
     row1.append(&env_btn);
     let version_btn = Button::new();
-    version_btn.set_label("Версия");
+    version_btn.set_label("Version");
     row1.append(&version_btn);
     let update_btn = Button::new();
-    update_btn.set_label("Обновить CLI");
+    update_btn.set_label("Update CLI");
     row1.append(&update_btn);
     root.append(&row1);
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let skill_name = Entry::new();
-    skill_name.set_placeholder_text(Some("skill name (необязательно)"));
+    skill_name.set_placeholder_text(Some("skill name (optional)"));
     skill_name.set_hexpand(true);
     row2.append(&skill_name);
     let skill_dest = Entry::new();
@@ -92,7 +92,7 @@ pub fn build() -> (Box, MetaWidgets) {
     ext_name.set_width_chars(16);
     row3.append(&ext_name);
     let ext_query = Entry::new();
-    ext_query.set_placeholder_text(Some("поиск расширений"));
+    ext_query.set_placeholder_text(Some("search extensions"));
     ext_query.set_width_chars(16);
     row3.append(&ext_query);
     root.append(&row3);

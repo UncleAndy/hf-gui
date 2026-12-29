@@ -28,32 +28,32 @@ pub fn build() -> (Box, SearchWidgets) {
 
     let search_row = Box::new(Orientation::Horizontal, 8);
     let entry = Entry::new();
-    entry.set_placeholder_text(Some("Поиск моделей на Hugging Face…"));
+    entry.set_placeholder_text(Some("Search models on Hugging Face…"));
     entry.set_hexpand(true);
     search_row.append(&entry);
     let search_btn = Button::new();
-    search_btn.set_label("Найти");
+    search_btn.set_label("Search");
     search_btn.add_css_class("suggested-action");
     search_row.append(&search_btn);
     root.append(&search_row);
 
     let filter_row = Box::new(Orientation::Horizontal, 8);
     let repo_type = ComboBoxText::new();
-    repo_type.append(Some("model"), "Модели");
-    repo_type.append(Some("dataset"), "Датасеты");
-    repo_type.append(Some("space"), "Пространства");
+    repo_type.append(Some("model"), "Models");
+    repo_type.append(Some("dataset"), "Datasets");
+    repo_type.append(Some("space"), "Spaces");
     repo_type.set_active_id(Some("model"));
     filter_row.append(&repo_type);
     let author = Entry::new();
-    author.set_placeholder_text(Some("Автор (org)"));
+    author.set_placeholder_text(Some("Author (org)"));
     author.set_width_chars(14);
     filter_row.append(&author);
     let tags = Entry::new();
-    tags.set_placeholder_text(Some("Теги через запятую"));
+    tags.set_placeholder_text(Some("Tags (comma-separated)"));
     tags.set_hexpand(true);
     filter_row.append(&tags);
     let num_params = Entry::new();
-    num_params.set_placeholder_text(Some("Параметры: min:6B,max:128B"));
+    num_params.set_placeholder_text(Some("Parameters: min:6B,max:128B"));
     num_params.set_width_chars(20);
     filter_row.append(&num_params);
     let sdk = Entry::new();
@@ -61,12 +61,12 @@ pub fn build() -> (Box, SearchWidgets) {
     sdk.set_width_chars(10);
     filter_row.append(&sdk);
     let sort = ComboBoxText::new();
-    sort.append(Some("__default__"), "Без сортировки");
-    sort.append(Some("downloads"), "По скачиваниям");
-    sort.append(Some("likes"), "По лайкам");
-    sort.append(Some("last_modified"), "По обновлению");
-    sort.append(Some("created_at"), "По дате создания");
-    sort.append(Some("trending_score"), "Тренды");
+    sort.append(Some("__default__"), "No sorting");
+    sort.append(Some("downloads"), "By downloads");
+    sort.append(Some("likes"), "By likes");
+    sort.append(Some("last_modified"), "By last modified");
+    sort.append(Some("created_at"), "By created date");
+    sort.append(Some("trending_score"), "Trending");
     sort.set_active_id(Some("__default__"));
     filter_row.append(&sort);
     root.append(&filter_row);
@@ -75,7 +75,7 @@ pub fn build() -> (Box, SearchWidgets) {
     let spinner = Spinner::new();
     spinner.set_size_request(20, 20);
     status_row.append(&spinner);
-    let status = Label::new(Some("Введите запрос или выберите фильтры…"));
+    let status = Label::new(Some("Enter a query or choose filters…"));
     status.set_halign(gtk4::Align::Start);
     status.set_hexpand(true);
     status.set_wrap(true);
@@ -110,7 +110,7 @@ pub fn build() -> (Box, SearchWidgets) {
 }
 
 /// Render search results. `on_download(id)`, `on_open(id)` (README on
-/// double-click) and `on_details(id)` ("Открыть" button).
+/// double-click) and `on_details(id)` ("Open" button).
 pub fn render_results<F, O, D>(
     widgets: &SearchWidgets,
     status: &str,
@@ -196,7 +196,7 @@ pub fn render_results<F, O, D>(
         }
 
         let details = Button::new();
-        details.set_label("Открыть");
+        details.set_label("Open");
         details.set_valign(gtk4::Align::Center);
         let on_details_btn = on_details.clone();
         let details_id = m.id.clone();
@@ -204,7 +204,7 @@ pub fn render_results<F, O, D>(
         row.append(&details);
 
         let dl = Button::new();
-        dl.set_label("Скачать");
+        dl.set_label("Download");
         dl.set_valign(gtk4::Align::Center);
         dl.add_css_class("suggested-action");
         let on_download_btn = on_download.clone();

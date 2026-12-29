@@ -30,11 +30,11 @@ pub enum RunnerError {
 impl std::fmt::Display for RunnerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RunnerError::Spawn(e) => write!(f, "не удалось запустить процесс: {}", e),
-            RunnerError::Timeout(d) => write!(f, "таймаут ({:?})", d),
-            RunnerError::Cancelled => write!(f, "отменено"),
-            RunnerError::Exit(code) => write!(f, "процесс завершился с кодом {}", code),
-            RunnerError::ExitUnknown => write!(f, "процесс завершён без кода возврата"),
+            RunnerError::Spawn(e) => write!(f, "failed to start process: {}", e),
+            RunnerError::Timeout(d) => write!(f, "timeout ({:?})", d),
+            RunnerError::Cancelled => write!(f, "cancelled"),
+            RunnerError::Exit(code) => write!(f, "process exited with code {}", code),
+            RunnerError::ExitUnknown => write!(f, "process exited without an exit code"),
         }
     }
 }

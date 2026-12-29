@@ -24,7 +24,7 @@ pub fn show<F>(
     let existing = storage::list_subdirs(root);
 
     let window = Window::builder()
-        .title("Куда скачать модель")
+        .title("Choose download folder")
         .transient_for(parent)
         .modal(true)
         .default_width(600)
@@ -38,32 +38,32 @@ pub fn show<F>(
     content.set_margin_start(16);
     content.set_margin_end(16);
 
-    let title = Label::new(Some(&format!("Модель: {repo_id}")));
+    let title = Label::new(Some(&format!("Model: {repo_id}")));
     title.set_halign(gtk4::Align::Start);
     title.add_css_class("heading");
     title.set_wrap(true);
     content.append(&title);
 
-    let root_label = Label::new(Some(&format!("Каталог хранения: {}", root.display())));
+    let root_label = Label::new(Some(&format!("Storage directory: {}", root.display())));
     root_label.set_halign(gtk4::Align::Start);
     root_label.add_css_class("hf-gui-row-meta");
     root_label.set_wrap(true);
     content.append(&root_label);
 
-    let combo_label = Label::new(Some("Существующий подкаталог:"));
+    let combo_label = Label::new(Some("Existing subdirectory:"));
     combo_label.set_halign(gtk4::Align::Start);
     content.append(&combo_label);
 
     let combo = ComboBoxText::new();
     combo.set_hexpand(true);
-    combo.append(Some("__root__"), "Корень (без подкаталога)");
+    combo.append(Some("__root__"), "Root (no subdirectory)");
     for dir in &existing {
         combo.append(Some(dir.as_str()), dir.as_str());
     }
     content.append(&combo);
 
     let entry_label = Label::new(Some(
-        "Подкаталог (можно несколько уровней, например LLM/Qwen):",
+        "Subdirectory (multiple levels allowed, e.g. LLM/Qwen):",
     ));
     entry_label.set_halign(gtk4::Align::Start);
     content.append(&entry_label);
@@ -76,7 +76,7 @@ pub fn show<F>(
 
     let new_btn_row = Box::new(Orientation::Horizontal, 8);
     let new_btn = Button::new();
-    new_btn.set_label("Новая папка…");
+    new_btn.set_label("New folder…");
     new_btn_row.append(&new_btn);
     content.append(&new_btn_row);
 
@@ -86,14 +86,14 @@ pub fn show<F>(
     preview.set_wrap(true);
     content.append(&preview);
 
-    let opt_label = Label::new(Some("Параметры загрузки (необязательно):"));
+    let opt_label = Label::new(Some("Download options (optional):"));
     opt_label.set_halign(gtk4::Align::Start);
     opt_label.add_css_class("heading");
     content.append(&opt_label);
 
     let opt_row1 = Box::new(Orientation::Horizontal, 8);
     let revision = Entry::new();
-    revision.set_placeholder_text(Some("revision (ветка/тег/коммит)"));
+    revision.set_placeholder_text(Some("revision (branch/tag/commit)"));
     revision.set_hexpand(true);
     revision.set_text(initial_options.revision.as_deref().unwrap_or(""));
     opt_row1.append(&revision);
@@ -123,7 +123,7 @@ pub fn show<F>(
     let force = CheckButton::with_label("force-download");
     force.set_active(initial_options.force_download);
     opt_row2.append(&force);
-    let dry_run = CheckButton::with_label("dry-run (только показать план)");
+    let dry_run = CheckButton::with_label("dry-run (preview only)");
     dry_run.set_active(initial_options.dry_run);
     opt_row2.append(&dry_run);
     content.append(&opt_row2);
@@ -138,9 +138,9 @@ pub fn show<F>(
     buttons.set_halign(gtk4::Align::End);
     buttons.set_margin_top(4);
     let cancel = Button::new();
-    cancel.set_label("Отмена");
+    cancel.set_label("Cancel");
     let download = Button::new();
-    download.set_label("Скачать сюда");
+    download.set_label("Download here");
     download.add_css_class("suggested-action");
     buttons.append(&cancel);
     buttons.append(&download);
@@ -246,7 +246,7 @@ pub fn show<F>(
                     match raw.parse::<u32>() {
                         Ok(v) if v > 0 => Some(v),
                         _ => {
-                            error_c.set_text("max-workers должен быть положительным числом");
+                            error_c.set_text("max-workers must be a positive number");
                             return;
                         }
                     }
@@ -296,12 +296,12 @@ fn refresh_preview(
         .and_then(|sub| storage::model_path(root, repo_id, &sub).map(|p| (sub, p)))
     {
         Ok((_, path)) => {
-            preview.set_text(&format!("Будет загружено в: {}", path.display()));
+            preview.set_text(&format!("Will be downloaded to: {}", path.display()));
             error.set_text("");
         }
         Err(e) => {
             preview.set_text("");
-            error.set_text(&format!("Ошибка пути: {e}"));
+            error.set_text(&format!("Path error: {e}"));
         }
     }
 }

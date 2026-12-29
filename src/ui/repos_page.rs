@@ -43,7 +43,7 @@ pub fn build() -> (Box, ReposWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Репозитории"));
+    let heading = Label::new(Some("Repositories"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
@@ -73,7 +73,7 @@ pub fn build() -> (Box, ReposWidgets) {
 
     let row1b = Box::new(Orientation::Horizontal, 8);
     let to_id = Entry::new();
-    to_id.set_placeholder_text(Some("to id (для duplicate/move): user/name"));
+    to_id.set_placeholder_text(Some("to id (for duplicate/move): user/name"));
     to_id.set_hexpand(true);
     row1b.append(&to_id);
     let duplicate_btn = Button::new();
@@ -114,7 +114,7 @@ pub fn build() -> (Box, ReposWidgets) {
 
     let row3 = Box::new(Orientation::Horizontal, 8);
     let patterns = Entry::new();
-    patterns.set_placeholder_text(Some("delete-files patterns (через запятую)"));
+    patterns.set_placeholder_text(Some("delete-files patterns (comma-separated)"));
     patterns.set_hexpand(true);
     row3.append(&patterns);
     let revision = Entry::new();

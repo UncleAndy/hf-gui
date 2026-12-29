@@ -25,13 +25,13 @@ pub fn build() -> (Box, SettingsWidgets) {
     root.set_margin_start(16);
     root.set_margin_end(16);
 
-    let heading = Label::new(Some("Настройки"));
+    let heading = Label::new(Some("Settings"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-1");
     root.append(&heading);
 
     // Каталог
-    let dir_heading = Label::new(Some("Каталог хранения загрузок"));
+    let dir_heading = Label::new(Some("Download storage directory"));
     dir_heading.set_halign(gtk4::Align::Start);
     dir_heading.add_css_class("heading");
     root.append(&dir_heading);
@@ -46,11 +46,11 @@ pub fn build() -> (Box, SettingsWidgets) {
 
     let btn_row = Box::new(Orientation::Horizontal, 8);
     let choose_btn = Button::new();
-    choose_btn.set_label("Выбрать…");
+    choose_btn.set_label("Choose…");
     choose_btn.add_css_class("suggested-action");
     btn_row.append(&choose_btn);
     let reset_btn = Button::new();
-    reset_btn.set_label("Сбросить к ~/models");
+    reset_btn.set_label("Reset to ~/models");
     btn_row.append(&reset_btn);
     root.append(&btn_row);
 
@@ -61,7 +61,7 @@ pub fn build() -> (Box, SettingsWidgets) {
     root.append(&dir_info);
 
     // Токен Hugging Face (HF_TOKEN)
-    let tok_heading = Label::new(Some("Токен Hugging Face (HF_TOKEN)"));
+    let tok_heading = Label::new(Some("Hugging Face token (HF_TOKEN)"));
     tok_heading.set_halign(gtk4::Align::Start);
     tok_heading.add_css_class("heading");
     root.append(&tok_heading);
@@ -74,11 +74,11 @@ pub fn build() -> (Box, SettingsWidgets) {
     token_entry.set_hexpand(true);
     tok_row.append(&token_entry);
     let token_save_btn = Button::new();
-    token_save_btn.set_label("Сохранить");
+    token_save_btn.set_label("Save");
     token_save_btn.add_css_class("suggested-action");
     tok_row.append(&token_save_btn);
     let token_clear_btn = Button::new();
-    token_clear_btn.set_label("Очистить");
+    token_clear_btn.set_label("Clear");
     tok_row.append(&token_clear_btn);
     root.append(&tok_row);
 
@@ -89,7 +89,7 @@ pub fn build() -> (Box, SettingsWidgets) {
     root.append(&token_info);
 
     // Параллельные загрузки
-    let conc_heading = Label::new(Some("Параллельные загрузки"));
+    let conc_heading = Label::new(Some("Concurrent downloads"));
     conc_heading.set_halign(gtk4::Align::Start);
     conc_heading.add_css_class("heading");
     root.append(&conc_heading);
@@ -105,13 +105,13 @@ pub fn build() -> (Box, SettingsWidgets) {
     root.append(&conc_row);
 
     // Ask for a download subdirectory on new models.
-    let subdir_heading = Label::new(Some("Подкаталоги каталога хранения"));
+    let subdir_heading = Label::new(Some("Storage subdirectories"));
     subdir_heading.set_halign(gtk4::Align::Start);
     subdir_heading.add_css_class("heading");
     root.append(&subdir_heading);
 
     let ask_subdir_check =
-        CheckButton::with_label("Спрашивать подкаталог при загрузке новой модели");
+        CheckButton::with_label("Ask for subdirectory when downloading a new model");
     ask_subdir_check.set_active(true);
     ask_subdir_check.set_halign(gtk4::Align::Start);
     root.append(&ask_subdir_check);
@@ -147,9 +147,9 @@ pub fn update_dir(widgets: &SettingsWidgets, dir: Option<&std::path::Path>, vali
     if let Some(v) = validation {
         widgets.dir_info.set_text(v);
     } else if dir.is_some() {
-        widgets.dir_info.set_text("Используется каталог по выбору");
+        widgets.dir_info.set_text("Custom directory is used");
     } else {
-        widgets.dir_info.set_text("Пусто — используется ~/models");
+        widgets.dir_info.set_text("Empty — uses ~/models");
     }
 }
 
@@ -158,8 +158,8 @@ pub fn update_token(widgets: &SettingsWidgets, has_token: bool, message: Option<
     if let Some(m) = message {
         widgets.token_info.set_text(m);
     } else if has_token {
-        widgets.token_info.set_text("Токен сохранён и используется для вызовов hf (HF_TOKEN)");
+        widgets.token_info.set_text("Token saved and used for hf calls (HF_TOKEN)");
     } else {
-        widgets.token_info.set_text("Токен не задан — вызовы hf без авторизации");
+        widgets.token_info.set_text("Token not set — hf calls run unauthenticated");
     }
 }

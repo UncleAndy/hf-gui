@@ -137,8 +137,8 @@ pub enum ParseError {
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ParseError::InvalidJson(e) => write!(f, "некорректный JSON: {}", e),
-            ParseError::WrongShape(e) => write!(f, "неожиданная форма JSON: {}", e),
+            ParseError::InvalidJson(e) => write!(f, "invalid JSON: {}", e),
+            ParseError::WrongShape(e) => write!(f, "unexpected JSON shape: {}", e),
         }
     }
 }
@@ -152,7 +152,7 @@ pub fn parse_search_json(text: &str) -> Result<Vec<ModelInfo>, ParseError> {
     let items: Vec<serde_json::Value> = match v {
         serde_json::Value::Array(a) => a,
         serde_json::Value::Object(_) => vec![v],
-        _ => return Err(ParseError::WrongShape("ожидается массив или объект".to_string())),
+        _ => return Err(ParseError::WrongShape("expected array or object".to_string())),
     };
     let mut out = Vec::new();
     for item in items {
@@ -181,7 +181,7 @@ pub fn parse_repo_total_size(text: &str) -> Result<u64, ParseError> {
         serde_json::from_str(text).map_err(|e| ParseError::InvalidJson(e.to_string()))?;
     let arr = v
         .as_array()
-        .ok_or_else(|| ParseError::WrongShape("ожидается массив файлов".to_string()))?;
+        .ok_or_else(|| ParseError::WrongShape("expected file array".to_string()))?;
     let total = arr
         .iter()
         .filter_map(|item| item.get("size").and_then(|s| s.as_u64()))
@@ -195,7 +195,7 @@ pub fn parse_repo_files_json(text: &str) -> Result<Vec<RepoFile>, ParseError> {
         serde_json::from_str(text).map_err(|e| ParseError::InvalidJson(e.to_string()))?;
     let arr = v
         .as_array()
-        .ok_or_else(|| ParseError::WrongShape("ожидается массив файлов".to_string()))?;
+        .ok_or_else(|| ParseError::WrongShape("expected file array".to_string()))?;
     let mut out = Vec::new();
     for item in arr {
         match serde_json::from_value::<RepoFile>(item.clone()) {

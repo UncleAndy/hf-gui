@@ -27,7 +27,7 @@ pub fn build() -> (Box, WebhooksWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Вебхуки"));
+    let heading = Label::new(Some("Webhooks"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
@@ -38,30 +38,30 @@ pub fn build() -> (Box, WebhooksWidgets) {
     id.set_width_chars(18);
     row1.append(&id);
     let list_btn = Button::new();
-    list_btn.set_label("Список");
+    list_btn.set_label("List");
     row1.append(&list_btn);
     let info_btn = Button::new();
-    info_btn.set_label("Инфо");
+    info_btn.set_label("Info");
     row1.append(&info_btn);
     let enable_btn = Button::new();
-    enable_btn.set_label("Включить");
+    enable_btn.set_label("Enable");
     row1.append(&enable_btn);
     let disable_btn = Button::new();
-    disable_btn.set_label("Выключить");
+    disable_btn.set_label("Disable");
     row1.append(&disable_btn);
     let delete_btn = Button::new();
-    delete_btn.set_label("Удалить");
+    delete_btn.set_label("Delete");
     delete_btn.add_css_class("destructive-action");
     row1.append(&delete_btn);
     root.append(&row1);
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let url = Entry::new();
-    url.set_placeholder_text(Some("URL вебхука"));
+    url.set_placeholder_text(Some("Webhook URL"));
     url.set_hexpand(true);
     row2.append(&url);
     let watch = Entry::new();
-    watch.set_placeholder_text(Some("watch: model:user/name (через запятую)"));
+    watch.set_placeholder_text(Some("watch: model:user/name (comma-separated)"));
     watch.set_hexpand(true);
     row2.append(&watch);
     let domain = ComboBoxText::new();
@@ -78,10 +78,10 @@ pub fn build() -> (Box, WebhooksWidgets) {
 
     let row3 = Box::new(Orientation::Horizontal, 8);
     let create_btn = Button::new();
-    create_btn.set_label("Создать");
+    create_btn.set_label("Create");
     row3.append(&create_btn);
     let update_btn = Button::new();
-    update_btn.set_label("Обновить");
+    update_btn.set_label("Refresh");
     row3.append(&update_btn);
     root.append(&row3);
 

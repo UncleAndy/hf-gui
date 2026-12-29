@@ -43,9 +43,9 @@ pub enum ValidationError {
 impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ValidationError::NotFound(p) => write!(f, "путь не существует: {:?}", p),
-            ValidationError::NotDirectory(p) => write!(f, "путь — не каталог: {:?}", p),
-            ValidationError::NotWritable(p) => write!(f, "каталог недоступен для записи: {:?}", p),
+            ValidationError::NotFound(p) => write!(f, "path does not exist: {:?}", p),
+            ValidationError::NotDirectory(p) => write!(f, "path is not a directory: {:?}", p),
+            ValidationError::NotWritable(p) => write!(f, "directory is not writable: {:?}", p),
         }
     }
 }

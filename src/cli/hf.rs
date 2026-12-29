@@ -30,12 +30,12 @@ pub enum HfError {
 impl std::fmt::Display for HfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HfError::Spawn(e) => write!(f, "не удалось запустить hf: {}", e),
-            HfError::Timeout(d) => write!(f, "hf не ответил за {:?}", d),
-            HfError::Cancelled => write!(f, "отменено"),
-            HfError::Exit(c) => write!(f, "hf завершился с кодом {}", c),
-            HfError::BadOutput(s) => write!(f, "неожиданная ошибка hf: {}", s),
-            HfError::Parse(s) => write!(f, "не удалось разобрать ответ hf: {}", s),
+            HfError::Spawn(e) => write!(f, "failed to start hf: {}", e),
+            HfError::Timeout(d) => write!(f, "hf did not respond within {:?}", d),
+            HfError::Cancelled => write!(f, "cancelled"),
+            HfError::Exit(c) => write!(f, "hf exited with code {}", c),
+            HfError::BadOutput(s) => write!(f, "unexpected hf error: {}", s),
+            HfError::Parse(s) => write!(f, "failed to parse hf response: {}", s),
             HfError::Spawned(s) => write!(f, "{}", s),
         }
     }
@@ -50,7 +50,7 @@ impl From<RunnerError> for HfError {
             RunnerError::Timeout(d) => HfError::Timeout(d),
             RunnerError::Cancelled => HfError::Cancelled,
             RunnerError::Exit(c) => HfError::Exit(c),
-            RunnerError::ExitUnknown => HfError::BadOutput("неизвестный код возврата".into()),
+            RunnerError::ExitUnknown => HfError::BadOutput("unknown exit code".into()),
         }
     }
 }
@@ -200,7 +200,7 @@ impl HfClient {
         let out = capture(cmd, Duration::from_secs(10))?;
         let text = out.stdout.trim().to_string();
         if text.is_empty() {
-            return Err(HfError::BadOutput("пустой ответ на --version".into()));
+            return Err(HfError::BadOutput("empty response to --version".into()));
         }
         Ok(text)
     }
@@ -439,7 +439,7 @@ impl HfClient {
         let mut items = parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))?;
         items
             .pop()
-            .ok_or_else(|| HfError::BadOutput(format!("пустой ответ {} info", repo_type.plural())))
+            .ok_or_else(|| HfError::BadOutput(format!("empty response from {} info", repo_type.plural())))
     }
 
     /// `hf models info <repo_id> --json`
@@ -2222,7 +2222,7 @@ impl HfClient {
         let tmp = std::env::temp_dir().join(format!("hf-gui-readme-{}-{nanos}", std::process::id()));
         if let Err(e) = std::fs::create_dir_all(&tmp) {
             return Err(HfError::BadOutput(format!(
-                "не удалось создать временный каталог: {e}"
+                "failed to create temporary directory: {e}"
             )));
         }
         let mut cmd = self.cmd();
@@ -2235,7 +2235,7 @@ impl HfClient {
         let result = match out {
             Ok(o) if o.code == 0 => match std::fs::read_to_string(tmp.join("README.md")) {
                 Ok(text) => Ok(text),
-                Err(e) => Err(HfError::BadOutput(format!("README.md не скачан: {e}"))),
+                Err(e) => Err(HfError::BadOutput(format!("README.md was not downloaded: {e}"))),
             },
             Ok(o) => {
                 let msg = o
@@ -2247,7 +2247,7 @@ impl HfClient {
                     .trim()
                     .to_string();
                 Err(HfError::BadOutput(if msg.is_empty() {
-                    format!("hf завершился с кодом {}", o.code)
+                    format!("hf exited with code {}", o.code)
                 } else {
                     msg
                 }))
@@ -2338,7 +2338,7 @@ fn stderr_excerpt(out: &CapturedOutput) -> String {
         .find(|l| !l.is_empty())
         .unwrap_or("");
     if msg.is_empty() {
-        format!("hf завершился с кодом {}", out.code)
+        format!("hf exited with code {}", out.code)
     } else {
         msg.to_string()
     }
@@ -2505,8 +2505,8 @@ mod tests {
             recorded.contains(&storage.join("name.org").to_string_lossy().to_string()),
             "{recorded}"
         );
-        assert!(!recorded.contains("--quiet"), "quiet глушит прогресс: {recorded}");
-        assert!(recorded.contains("ENV:-1:0:1"), "прогресс-переменные: {recorded}");
+        assert!(!recorded.contains("--quiet"), "quiet suppresses progress: {recorded}");
+        assert!(recorded.contains("ENV:-1:0:1"), "progress env: {recorded}");
     }
 
     #[test]

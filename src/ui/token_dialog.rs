@@ -29,8 +29,8 @@ pub fn show(parent: &adw::ApplicationWindow, title: &str, body: &str, on_save: i
 
     let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     buttons.set_halign(gtk4::Align::End);
-    let cancel = gtk4::Button::with_label("Отмена");
-    let save = gtk4::Button::with_label("Сохранить");
+    let cancel = gtk4::Button::with_label("Cancel");
+    let save = gtk4::Button::with_label("Save");
     save.add_css_class("suggested-action");
     buttons.append(&cancel);
     buttons.append(&save);

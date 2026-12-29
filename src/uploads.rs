@@ -92,19 +92,19 @@ impl UploadManager {
         options: UploadOptions,
     ) -> Result<String, String> {
         if repo_id.trim().is_empty() {
-            return Err("не указан репозиторий".to_string());
+            return Err("no repository specified".to_string());
         }
         if !local_path.exists() {
-            return Err(format!("путь не найден: {}", local_path.display()));
+            return Err(format!("path not found: {}", local_path.display()));
         }
         if mode == UploadMode::LargeFolder && !local_path.is_dir() {
-            return Err("upload-large-folder требует каталог".to_string());
+            return Err("upload-large-folder requires a directory".to_string());
         }
         let id = new_id(repo_id.trim());
         log::op(
             "UPLOAD",
             &format!(
-                "задача добавлена: {} ({:?}) {} -> {}",
+                "task added: {} ({:?}) {} -> {}",
                 repo_id.trim(),
                 mode,
                 local_path.display(),
@@ -159,7 +159,7 @@ impl UploadManager {
             let mut task = self.queued.remove(pos).unwrap();
             task.status = UploadStatus::Cancelled;
             task.finished_at = Some(SystemTime::now());
-            log::op("UPLOAD", &format!("отменена (очередь): {}", task.repo_id));
+            log::op("UPLOAD", &format!("cancelled (queued): {}", task.repo_id));
             self.history.push(task);
             return true;
         }
@@ -169,7 +169,7 @@ impl UploadManager {
                 r.child.kill();
                 task.status = UploadStatus::Cancelled;
                 task.finished_at = Some(SystemTime::now());
-                log::op("UPLOAD", &format!("отменена: {}", task.repo_id));
+                log::op("UPLOAD", &format!("cancelled: {}", task.repo_id));
                 self.history.push(task);
                 return true;
             }
@@ -221,7 +221,7 @@ impl UploadManager {
                     log::op(
                         "UPLOAD",
                         &format!(
-                            "завершена: {} {}",
+                            "completed: {} {}",
                             rt.task.repo_id,
                             stdout.trim()
                         ),
@@ -235,15 +235,15 @@ impl UploadManager {
                         .unwrap_or("")
                         .to_string();
                     let msg = if detail.is_empty() {
-                        format!("код {code}")
+                        format!("code {code}")
                     } else if looks_auth_required(&stderr_text) {
-                        format!("требуется авторизация: {detail}")
+                        format!("authorization required: {detail}")
                     } else {
                         detail
                     };
                     rt.task.error = Some(msg.clone());
                     rt.task.status = UploadStatus::Failed(msg.clone());
-                    log::op("UPLOAD", &format!("ошибка: {} — {msg}", rt.task.repo_id));
+                    log::op("UPLOAD", &format!("error: {} — {msg}", rt.task.repo_id));
                 }
                 self.history.push(rt.task);
                 changed = true;
@@ -271,7 +271,7 @@ impl UploadManager {
                         task.started_at = Some(SystemTime::now());
                         log::op(
                             "UPLOAD",
-                            &format!("запущена: {} -> {}", task.repo_id, task.local_path.display()),
+                            &format!("started: {} -> {}", task.repo_id, task.local_path.display()),
                         );
                         self.running = Some(RunningUpload {
                             task,
@@ -285,7 +285,7 @@ impl UploadManager {
                         task.status = UploadStatus::Failed(e.to_string());
                         task.error = Some(e.to_string());
                         task.finished_at = Some(SystemTime::now());
-                        log::op("UPLOAD", &format!("ошибка запуска: {} — {e}", task.repo_id));
+                        log::op("UPLOAD", &format!("start error: {} — {e}", task.repo_id));
                         self.history.push(task);
                         changed = true;
                     }

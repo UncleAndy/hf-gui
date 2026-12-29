@@ -15,7 +15,7 @@ pub fn build() -> (Box, Rc<RefCell<Labels>>) {
     bar.add_css_class("hf-gui-statusbar");
     bar.set_size_request(-1, 34);
 
-    let left = Label::new(Some("hf: проверяется…"));
+    let left = Label::new(Some("hf: checking…"));
     left.set_halign(gtk4::Align::Start);
 
     let right = Label::new(Some(""));
@@ -40,16 +40,16 @@ pub struct Labels {
 pub fn refresh(ctx: &AppCtx, labels: &Rc<RefCell<Labels>>) {
     let l = labels.borrow();
     let hf_text = match &ctx.state.hf_status {
-        HfStatus::Unknown => "hf: проверяется…".to_string(),
-        HfStatus::Missing => "hf: не найден".to_string(),
+        HfStatus::Unknown => "hf: checking…".to_string(),
+        HfStatus::Missing => "hf: not found".to_string(),
         HfStatus::Found { version } => format!("hf: {}", version),
         HfStatus::Error(e) => format!("hf: {}", e),
     };
     let auth_text = match &ctx.state.auth {
-        AuthState::Unknown => "auth: проверяется…".to_string(),
+        AuthState::Unknown => "auth: checking…".to_string(),
         AuthState::Authenticated(u) => format!("auth: {}", u),
-        AuthState::NotAuthenticated => "auth: не авторизован".to_string(),
-        AuthState::Error(_) => "auth: ошибка проверки".to_string(),
+        AuthState::NotAuthenticated => "auth: not signed in".to_string(),
+        AuthState::Error(_) => "auth: check failed".to_string(),
     };
     let dir = ctx
         .state
@@ -59,5 +59,5 @@ pub fn refresh(ctx: &AppCtx, labels: &Rc<RefCell<Labels>>) {
     let inflight = ctx.download_manager.running_len() + ctx.download_manager.queued_len();
 
     l.left.set_text(&hf_text);
-    l.right.set_text(&format!("{} • каталог: {} • загрузки: {}  ", auth_text, dir, inflight));
+    l.right.set_text(&format!("{} • catalog: {} • downloads: {}  ", auth_text, dir, inflight));
 }

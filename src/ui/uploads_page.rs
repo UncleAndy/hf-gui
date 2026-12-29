@@ -36,42 +36,42 @@ pub fn build() -> (Box, UploadsWidgets) {
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let repo_id = Entry::new();
-    repo_id.set_placeholder_text(Some("Репозиторий: user/name"));
+    repo_id.set_placeholder_text(Some("Repository: user/name"));
     repo_id.set_hexpand(true);
     row1.append(&repo_id);
     let repo_type = ComboBoxText::new();
-    repo_type.append(Some("model"), "Модель");
-    repo_type.append(Some("dataset"), "Датасет");
-    repo_type.append(Some("space"), "Пространство");
+    repo_type.append(Some("model"), "Model");
+    repo_type.append(Some("dataset"), "Dataset");
+    repo_type.append(Some("space"), "Space");
     repo_type.set_active_id(Some("model"));
     row1.append(&repo_type);
     let mode = ComboBoxText::new();
-    mode.append(Some("single"), "Один коммит");
-    mode.append(Some("large"), "Большая папка (resumable)");
+    mode.append(Some("single"), "Single commit");
+    mode.append(Some("large"), "Large folder (resumable)");
     mode.set_active_id(Some("single"));
     row1.append(&mode);
     root.append(&row1);
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let local_path = Entry::new();
-    local_path.set_placeholder_text(Some("Локальный файл или папка"));
+    local_path.set_placeholder_text(Some("Local file or folder"));
     local_path.set_hexpand(true);
     row2.append(&local_path);
     let pick_file_btn = Button::new();
-    pick_file_btn.set_label("Файл…");
+    pick_file_btn.set_label("File…");
     row2.append(&pick_file_btn);
     let pick_folder_btn = Button::new();
-    pick_folder_btn.set_label("Папка…");
+    pick_folder_btn.set_label("Folder…");
     row2.append(&pick_folder_btn);
     root.append(&row2);
 
     let row3 = Box::new(Orientation::Horizontal, 8);
     let path_in_repo = Entry::new();
-    path_in_repo.set_placeholder_text(Some("Путь в репозитории (необязательно)"));
+    path_in_repo.set_placeholder_text(Some("Path in repository (optional)"));
     path_in_repo.set_hexpand(true);
     row3.append(&path_in_repo);
     let revision = Entry::new();
-    revision.set_placeholder_text(Some("Ревизия (main)"));
+    revision.set_placeholder_text(Some("Revision (main)"));
     revision.set_width_chars(14);
     row3.append(&revision);
     let workers_spin = SpinButton::new(
@@ -79,7 +79,7 @@ pub fn build() -> (Box, UploadsWidgets) {
         1.0,
         0,
     );
-    workers_spin.set_tooltip_text(Some("Число workers (0 — по умолчанию)"));
+    workers_spin.set_tooltip_text(Some("Workers (0 = default)"));
     row3.append(&workers_spin);
     root.append(&row3);
 
@@ -100,14 +100,14 @@ pub fn build() -> (Box, UploadsWidgets) {
 
     let row5 = Box::new(Orientation::Horizontal, 8);
     let commit_message = Entry::new();
-    commit_message.set_placeholder_text(Some("Сообщение коммита"));
+    commit_message.set_placeholder_text(Some("Commit message"));
     commit_message.set_hexpand(true);
     row5.append(&commit_message);
     let commit_description = Entry::new();
-    commit_description.set_placeholder_text(Some("Описание коммита"));
+    commit_description.set_placeholder_text(Some("Commit description"));
     commit_description.set_hexpand(true);
     row5.append(&commit_description);
-    let private_check = CheckButton::with_label("Приватный");
+    let private_check = CheckButton::with_label("Private");
     row5.append(&private_check);
     let create_pr_check = CheckButton::with_label("PR");
     row5.append(&create_pr_check);
@@ -115,7 +115,7 @@ pub fn build() -> (Box, UploadsWidgets) {
 
     let row6 = Box::new(Orientation::Horizontal, 8);
     let upload_btn = Button::new();
-    upload_btn.set_label("Выгрузить");
+    upload_btn.set_label("Upload");
     upload_btn.add_css_class("suggested-action");
     row6.append(&upload_btn);
     let status = Label::new(Some(""));
@@ -222,11 +222,11 @@ pub fn render_tasks<C>(
         row.append(&content);
 
         let st = match &t.status {
-            UploadStatus::Queued => "в очереди".to_string(),
-            UploadStatus::Running => "выгружается…".to_string(),
-            UploadStatus::Completed => "✓ завершено".to_string(),
-            UploadStatus::Failed(_) => "✗ ошибка".to_string(),
-            UploadStatus::Cancelled => "⊘ отменено".to_string(),
+            UploadStatus::Queued => "queued".to_string(),
+            UploadStatus::Running => "uploading…".to_string(),
+            UploadStatus::Completed => "✓ completed".to_string(),
+            UploadStatus::Failed(_) => "✗ failed".to_string(),
+            UploadStatus::Cancelled => "⊘ cancelled".to_string(),
         };
         let status_label = Label::new(Some(&st));
         status_label.set_valign(gtk4::Align::Center);
@@ -234,7 +234,7 @@ pub fn render_tasks<C>(
 
         if matches!(t.status, UploadStatus::Queued | UploadStatus::Running) {
             let cancel = Button::new();
-            cancel.set_label("Отмена");
+            cancel.set_label("Cancel");
             cancel.add_css_class("destructive-action");
             cancel.set_valign(gtk4::Align::Center);
             let cb = on_cancel.clone();

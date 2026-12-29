@@ -25,7 +25,7 @@ pub fn build() -> (Box, DownloadsWidgets) {
     status.set_hexpand(true);
     row.append(&status);
     let clear_btn = Button::new();
-    clear_btn.set_label("Очистить завершённые");
+    clear_btn.set_label("Clear completed");
     row.append(&clear_btn);
     root.append(&row);
 
@@ -78,7 +78,7 @@ pub fn render_tasks<T, D, O>(
 
         match &t.status {
             TaskStatus::Queued => {
-                let s = Label::new(Some("в очереди"));
+                let s = Label::new(Some("queued"));
                 s.add_css_class("hf-gui-tag-queued");
                 texts.append(&s);
             }
@@ -89,7 +89,7 @@ pub fn render_tasks<T, D, O>(
                 texts.append(&s);
             }
             TaskStatus::Completed => {
-                let s = Label::new(Some("✓ завершено"));
+                let s = Label::new(Some("✓ completed"));
                 s.add_css_class("hf-gui-tag-done");
                 texts.append(&s);
             }
@@ -100,12 +100,12 @@ pub fn render_tasks<T, D, O>(
             }
             TaskStatus::Paused => {
                 let pct = t.progress_pct.map(|p| format!("{:.0}%", p)).unwrap_or_else(|| "…".to_string());
-                let s = Label::new(Some(&format!("⏸ пауза {}", pct)));
+                let s = Label::new(Some(&format!("⏸ paused {}", pct)));
                 s.add_css_class("hf-gui-tag-paused");
                 texts.append(&s);
             }
             TaskStatus::Cancelled => {
-                let s = Label::new(Some("⊘ отменено"));
+                let s = Label::new(Some("⊘ cancelled"));
                 s.add_css_class("hf-gui-tag-cancelled");
                 texts.append(&s);
             }
@@ -113,7 +113,7 @@ pub fn render_tasks<T, D, O>(
         content.append(&texts);
 
         if !t.target_dir.as_os_str().is_empty() {
-            let path_label = Label::new(Some(&format!("Папка: {}", t.target_dir.display())));
+            let path_label = Label::new(Some(&format!("Folder: {}", t.target_dir.display())));
             path_label.set_halign(gtk4::Align::Start);
             path_label.add_css_class("hf-gui-row-meta");
             path_label.set_wrap(true);
@@ -166,7 +166,7 @@ pub fn render_tasks<T, D, O>(
 
         let active = matches!(t.status, TaskStatus::Running | TaskStatus::Queued);
         let toggle = Button::new();
-        toggle.set_label(if active { "Пауза" } else { "Запустить" });
+        toggle.set_label(if active { "Pause" } else { "Run" });
         toggle.add_css_class(if active { "destructive-action" } else { "suggested-action" });
         let on_toggle_btn = on_toggle.clone();
         let id = t.id.clone();
@@ -174,7 +174,7 @@ pub fn render_tasks<T, D, O>(
         buttons.append(&toggle);
 
         let delete = Button::new();
-        delete.set_label("Удалить");
+        delete.set_label("Delete");
         delete.add_css_class("destructive-action");
         let on_delete_btn = on_delete.clone();
         let id2 = t.id.clone();

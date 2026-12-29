@@ -760,7 +760,7 @@ mod tests {
     fn paragraph_runs(blocks: &[Block]) -> &[Inline] {
         match &blocks[0] {
             Block::Paragraph(runs) => runs,
-            other => panic!("ожидался абзац, получено {other:?}"),
+            other => panic!("expected paragraph, got {other:?}"),
         }
     }
 
@@ -924,7 +924,7 @@ mod tests {
                 Inline::Link { runs, url } => Some((runs, url)),
                 _ => None,
             })
-            .expect("ссылка из HTML");
+            .expect("link from HTML");
         assert_eq!(link.1, "https://example.com/paper");
         assert!(link.0.iter().any(|r| matches!(r, Inline::Text { text, style } if text == "Paper" && style.bold)));
     }

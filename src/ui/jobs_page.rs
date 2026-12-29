@@ -50,7 +50,7 @@ pub fn build() -> (Box, JobsWidgets) {
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let namespace = Entry::new();
-    namespace.set_placeholder_text(Some("namespace (необязательно)"));
+    namespace.set_placeholder_text(Some("namespace (optional)"));
     row1.append(&namespace);
     let job_id = Entry::new();
     job_id.set_placeholder_text(Some("job id / scheduled id"));
@@ -61,7 +61,7 @@ pub fn build() -> (Box, JobsWidgets) {
         50.0,
         0,
     );
-    tail.set_tooltip_text(Some("tail строк (0 — не задавать)"));
+    tail.set_tooltip_text(Some("tail lines (0 = unset)"));
     row1.append(&tail);
     root.append(&row1);
 
@@ -89,11 +89,11 @@ pub fn build() -> (Box, JobsWidgets) {
 
     let row3 = Box::new(Orientation::Horizontal, 8);
     let image = Entry::new();
-    image.set_placeholder_text(Some("образ, например python:3.12"));
+    image.set_placeholder_text(Some("image, e.g. python:3.12"));
     image.set_hexpand(true);
     row3.append(&image);
     let command = Entry::new();
-    command.set_placeholder_text(Some("команда (аргументы через пробел)"));
+    command.set_placeholder_text(Some("command (arguments separated by spaces)"));
     command.set_hexpand(true);
     row3.append(&command);
     let env_file = Entry::new();
@@ -113,18 +113,18 @@ pub fn build() -> (Box, JobsWidgets) {
     timeout.set_width_chars(8);
     row3.append(&timeout);
     let run_btn = Button::new();
-    run_btn.set_label("Запустить");
+    run_btn.set_label("Run");
     run_btn.add_css_class("suggested-action");
     row3.append(&run_btn);
     root.append(&row3);
 
     let row4 = Box::new(Orientation::Horizontal, 8);
     let schedule = Entry::new();
-    schedule.set_placeholder_text(Some("расписание: hourly/daily/weekly/..."));
+    schedule.set_placeholder_text(Some("schedule: hourly/daily/weekly/..."));
     schedule.set_hexpand(true);
     row4.append(&schedule);
     let sched_run_btn = Button::new();
-    sched_run_btn.set_label("Создать scheduled");
+    sched_run_btn.set_label("Create scheduled");
     row4.append(&sched_run_btn);
     let sched_ps_btn = Button::new();
     sched_ps_btn.set_label("scheduled ps");
@@ -146,7 +146,7 @@ pub fn build() -> (Box, JobsWidgets) {
 
     let row5 = Box::new(Orientation::Horizontal, 8);
     let uv_script = Entry::new();
-    uv_script.set_placeholder_text(Some("UV script (локальный файл или URL)"));
+    uv_script.set_placeholder_text(Some("UV script (local file or URL)"));
     uv_script.set_hexpand(true);
     row5.append(&uv_script);
     let uv_with = Entry::new();

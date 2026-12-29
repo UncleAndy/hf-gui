@@ -40,14 +40,14 @@ pub fn build() -> (Box, SpacesWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Пространства"));
+    let heading = Label::new(Some("Spaces"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let id = Entry::new();
-    id.set_placeholder_text(Some("ID пространства: user/name"));
+    id.set_placeholder_text(Some("Space ID: user/name"));
     id.set_hexpand(true);
     row1.append(&id);
     let build_check = CheckButton::with_label("build");
@@ -57,25 +57,25 @@ pub fn build() -> (Box, SpacesWidgets) {
         50.0,
         0,
     );
-    tail_spin.set_tooltip_text(Some("Строк с конца (0 — не задавать)"));
+    tail_spin.set_tooltip_text(Some("Lines from end (0 = unset)"));
     row1.append(&tail_spin);
     let logs_btn = Button::new();
-    logs_btn.set_label("Логи");
+    logs_btn.set_label("Logs");
     row1.append(&logs_btn);
     root.append(&row1);
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let pause_btn = Button::new();
-    pause_btn.set_label("Пауза");
+    pause_btn.set_label("Pause");
     row2.append(&pause_btn);
     let restart_btn = Button::new();
-    restart_btn.set_label("Перезапуск");
+    restart_btn.set_label("Restart");
     row2.append(&restart_btn);
     let factory_restart_btn = Button::new();
-    factory_restart_btn.set_label("Перезапуск с пересборкой");
+    factory_restart_btn.set_label("Factory reboot");
     row2.append(&factory_restart_btn);
     let dev_stop_btn = Button::new();
-    dev_stop_btn.set_label("Dev-mode стоп");
+    dev_stop_btn.set_label("Stop dev-mode");
     row2.append(&dev_stop_btn);
     let hardware_btn = Button::new();
     hardware_btn.set_label("Hardware");
@@ -84,7 +84,7 @@ pub fn build() -> (Box, SpacesWidgets) {
 
     let row3 = Box::new(Orientation::Horizontal, 8);
     let sleep_entry = Entry::new();
-    sleep_entry.set_placeholder_text(Some("sleep-time, сек"));
+    sleep_entry.set_placeholder_text(Some("sleep-time, sec"));
     sleep_entry.set_width_chars(12);
     row3.append(&sleep_entry);
     let hardware_entry = Entry::new();
@@ -92,21 +92,21 @@ pub fn build() -> (Box, SpacesWidgets) {
     hardware_entry.set_hexpand(true);
     row3.append(&hardware_entry);
     let settings_btn = Button::new();
-    settings_btn.set_label("Применить настройки");
+    settings_btn.set_label("Apply settings");
     row3.append(&settings_btn);
     root.append(&row3);
 
     let row4 = Box::new(Orientation::Horizontal, 8);
     let reload_remote = Entry::new();
-    reload_remote.set_placeholder_text(Some("remote файл (app.py)"));
+    reload_remote.set_placeholder_text(Some("remote file (app.py)"));
     reload_remote.set_width_chars(16);
     row4.append(&reload_remote);
     let reload_local = Entry::new();
-    reload_local.set_placeholder_text(Some("локальный файл для -f"));
+    reload_local.set_placeholder_text(Some("local file for -f"));
     reload_local.set_hexpand(true);
     row4.append(&reload_local);
     let reload_pick_btn = Button::new();
-    reload_pick_btn.set_label("Файл…");
+    reload_pick_btn.set_label("File…");
     row4.append(&reload_pick_btn);
     let reload_btn = Button::new();
     reload_btn.set_label("Hot reload");
@@ -131,13 +131,13 @@ pub fn build() -> (Box, SpacesWidgets) {
     cred_value.set_input_purpose(gtk4::InputPurpose::Password);
     row5.append(&cred_value);
     let cred_add_btn = Button::new();
-    cred_add_btn.set_label("Добавить");
+    cred_add_btn.set_label("Add");
     row5.append(&cred_add_btn);
     let cred_delete_btn = Button::new();
-    cred_delete_btn.set_label("Удалить");
+    cred_delete_btn.set_label("Delete");
     row5.append(&cred_delete_btn);
     let cred_list_btn = Button::new();
-    cred_list_btn.set_label("Список");
+    cred_list_btn.set_label("List");
     row5.append(&cred_list_btn);
     root.append(&row5);
 

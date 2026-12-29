@@ -130,22 +130,22 @@ pub fn normalize_subdir(input: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if trimmed.starts_with('/') {
-        return Err("путь должен быть относительным".to_string());
+        return Err("path must be relative".to_string());
     }
     let mut parts = Vec::new();
     for raw in trimmed.split('/') {
         let part = raw.trim();
         if part.is_empty() {
-            return Err("пустой сегмент пути".to_string());
+            return Err("empty path segment".to_string());
         }
         if part == "." || part == ".." {
-            return Err("сегменты «.» и «..» запрещены".to_string());
+            return Err("segments . and .. are forbidden".to_string());
         }
         if part.starts_with('.') {
-            return Err(format!("скрытые каталоги запрещены: {part}"));
+            return Err(format!("hidden directories are forbidden: {part}"));
         }
         if part.contains('\0') || part.chars().any(|c| c.is_control()) {
-            return Err("недопустимые символы в пути".to_string());
+            return Err("invalid characters in path".to_string());
         }
         parts.push(part);
     }
@@ -156,7 +156,7 @@ pub fn normalize_subdir(input: &str) -> Result<String, String> {
 pub fn model_path(root: &Path, repo_id: &str, subdir: &str) -> Result<PathBuf, String> {
     let subdir = normalize_subdir(subdir)?;
     let dir_name = model_dir_name(repo_id)
-        .ok_or_else(|| format!("недопустимый идентификатор репозитория: {repo_id}"))?;
+        .ok_or_else(|| format!("invalid repository id: {repo_id}"))?;
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut cur = root.to_path_buf();
     if !subdir.is_empty() {
@@ -165,25 +165,25 @@ pub fn model_path(root: &Path, repo_id: &str, subdir: &str) -> Result<PathBuf, S
             match std::fs::symlink_metadata(&next) {
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
-                        return Err(format!("символические ссылки запрещены: {}", next.display()));
+                        return Err(format!("symbolic links are forbidden: {}", next.display()));
                     }
                     if !meta.is_dir() {
-                        return Err(format!("путь не является каталогом: {}", next.display()));
+                        return Err(format!("path is not a directory: {}", next.display()));
                     }
                     cur = next;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     cur = next;
                 }
-                Err(e) => return Err(format!("ошибка доступа к {}: {e}", next.display())),
+                Err(e) => return Err(format!("access error for {}: {e}", next.display())),
             }
         }
         if cur.exists() {
             let canon = cur
                 .canonicalize()
-                .map_err(|e| format!("ошибка доступа к {}: {e}", cur.display()))?;
+                .map_err(|e| format!("access error for {}: {e}", cur.display()))?;
             if !canon.starts_with(&root_canon) {
-                return Err("путь выходит за каталог хранения".to_string());
+                return Err("path escapes the storage directory".to_string());
             }
         }
     }
@@ -203,17 +203,17 @@ pub fn check_target_collision(target: &Path, repo_id: &str) -> Result<(), String
         return Ok(());
     }
     let meta = std::fs::symlink_metadata(target)
-        .map_err(|e| format!("ошибка доступа к {}: {e}", target.display()))?;
+        .map_err(|e| format!("access error for {}: {e}", target.display()))?;
     if meta.file_type().is_symlink() {
-        return Err(format!("цель — символическая ссылка: {}", target.display()));
+        return Err(format!("target is a symbolic link: {}", target.display()));
     }
     if !meta.is_dir() {
-        return Err(format!("цель существует и не является каталогом: {}", target.display()));
+        return Err(format!("target exists and is not a directory: {}", target.display()));
     }
     if let Some(existing) = read_meta(target) {
         if !existing.repo_id.trim().is_empty() && existing.repo_id != repo_id {
             return Err(format!(
-                "каталог уже занят другой моделью: {}",
+                "directory is already used by another model: {}",
                 existing.repo_id
             ));
         }
@@ -223,7 +223,7 @@ pub fn check_target_collision(target: &Path, repo_id: &str) -> Result<(), String
             .unwrap_or(true);
         if !empty {
             return Err(format!(
-                "каталог уже существует и не содержит метаданных этой модели: {}",
+                "directory already exists and has no metadata for this model: {}",
                 target.display()
             ));
         }
@@ -282,13 +282,13 @@ fn collect_stats(dir: &Path, size: &mut u64, max_mtime_secs: &mut u64) {
 
 fn humanize_age(secs_ago: u64) -> String {
     if secs_ago < 60 {
-        "только что".to_string()
+        "just now".to_string()
     } else if secs_ago < 3600 {
-        format!("{} мин назад", secs_ago / 60)
+        format!("{} min ago", secs_ago / 60)
     } else if secs_ago < 86400 {
-        format!("{} ч назад", secs_ago / 3600)
+        format!("{} h ago", secs_ago / 3600)
     } else {
-        format!("{} дн назад", secs_ago / 86400)
+        format!("{} d ago", secs_ago / 86400)
     }
 }
 
@@ -493,7 +493,7 @@ pub fn scan_catalog(root: &Path) -> std::io::Result<CatalogScan> {
     if !root.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("каталог хранения не является каталогом: {}", root.display()),
+            format!("storage root is not a directory: {}", root.display()),
         ));
     }
     let now = SystemTime::now()
@@ -590,7 +590,7 @@ pub fn delete(root: &Path, repo_id: &str) -> std::io::Result<()> {
     if !root.exists() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("модель не найдена: {repo_id}"),
+            format!("model not found: {repo_id}"),
         ));
     }
     let models = scan(root)?;
@@ -598,7 +598,7 @@ pub fn delete(root: &Path, repo_id: &str) -> std::io::Result<()> {
     if targets.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("модель не найдена: {repo_id}"),
+            format!("model not found: {repo_id}"),
         ));
     }
     let root_canon = root.canonicalize()?;
@@ -606,13 +606,13 @@ pub fn delete(root: &Path, repo_id: &str) -> std::io::Result<()> {
         let target_canon = m.path.canonicalize().map_err(|e| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("модель не найдена: {} ({e})", m.path.display()),
+                format!("model not found: {} ({e})", m.path.display()),
             )
         })?;
         if !target_canon.starts_with(&root_canon) || target_canon == root_canon {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("цель вне каталога хранения: {}", target_canon.display()),
+                format!("target is outside storage root: {}", target_canon.display()),
             ));
         }
         std::fs::remove_dir_all(&target_canon)?;
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(normalize_subdir("LLM/Qwen/").unwrap(), "LLM/Qwen");
         assert_eq!(normalize_subdir(" LLM / Qwen ").unwrap(), "LLM/Qwen");
         assert_eq!(normalize_subdir(r"LLM\Qwen").unwrap(), "LLM/Qwen");
-        assert_eq!(normalize_subdir("Модели/LLM").unwrap(), "Модели/LLM");
+        assert_eq!(normalize_subdir("Models/LLM").unwrap(), "Models/LLM");
         assert!(normalize_subdir("/abs").is_err());
         assert!(normalize_subdir("LLM/../Qwen").is_err());
         assert!(normalize_subdir(".").is_err());
@@ -806,7 +806,7 @@ mod tests {
         assert!(check_target_collision(&target, "openai/gpt2").is_ok());
         write_meta(&target, &RepoMeta::new("other/repo", "model", "")).unwrap();
         let err = check_target_collision(&target, "openai/gpt2").unwrap_err();
-        assert!(err.contains("занят"), "{err}");
+        assert!(err.contains("already"), "{err}");
         // Own sidecar is fine.
         write_meta(&target, &RepoMeta::new("openai/gpt2", "model", "")).unwrap();
         assert!(check_target_collision(&target, "openai/gpt2").is_ok());
@@ -842,7 +842,7 @@ mod tests {
         let root = tmp.path().join("models");
         fs::create_dir_all(&root).unwrap();
         let err = delete(&root, "org/nope").unwrap_err();
-        assert!(err.to_string().contains("не найдена"), "{err}");
+        assert!(err.to_string().contains("not found"), "{err}");
     }
 
     #[test]
@@ -852,7 +852,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let err = delete(&root, "../../etc-ish").unwrap_err();
         assert!(
-            err.to_string().contains("вне каталога") || err.to_string().contains("не найдена"),
+            err.to_string().contains("outside root") || err.to_string().contains("not found"),
             "{err}"
         );
     }

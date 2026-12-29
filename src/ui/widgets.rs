@@ -12,7 +12,7 @@ where
     let dialog = gtk4::AlertDialog::builder()
         .message(title)
         .detail(detail)
-        .buttons(["Отмена", "Да"])
+        .buttons(["Cancel", "Yes"])
         .cancel_button(0)
         .default_button(1)
         .build();

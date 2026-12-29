@@ -173,7 +173,7 @@ impl DownloadManager {
                 "completed" => TaskStatus::Completed,
                 "cancelled" => TaskStatus::Cancelled,
                 "failed" => {
-                    TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "ошибка".into()))
+                    TaskStatus::Failed(s.error.clone().unwrap_or_else(|| "error".into()))
                 }
                 // Прерванные (queued/running) и paused не показываем как ошибку:
                 // недокачанные модели подхватываются сканом каталога в «паузу».
@@ -222,7 +222,7 @@ impl DownloadManager {
         match self.add_with_dest(repo_id, String::new()) {
             Ok(id) => id,
             Err(e) => {
-                log::op("DOWNLOAD", &format!("не удалось добавить задачу: {e}"));
+                log::op("DOWNLOAD", &format!("failed to add task: {e}"));
                 String::new()
             }
         }
@@ -284,7 +284,7 @@ impl DownloadManager {
         options: DownloadOptions,
     ) -> Result<String, String> {
         if self.has_active(&repo_id) {
-            return Err(format!("загрузка «{repo_id}» уже идёт или в очереди"));
+            return Err(format!("download {repo_id} is already running or queued"));
         }
         // A new download supersedes a paused row for the same repo.
         self.paused.retain(|t| t.repo_id != repo_id);
@@ -292,7 +292,7 @@ impl DownloadManager {
         log::op(
             "DOWNLOAD",
             &format!(
-                "задача добавлена: {repo_id} -> {} (файлов: {}, id={id})",
+                "task added: {repo_id} -> {} (files: {}, id={id})",
                 target_dir.display(),
                 options.include.len()
             ),
@@ -343,7 +343,7 @@ impl DownloadManager {
     pub fn resume_paused(&mut self, task_id: &str) -> bool {
         if let Some(pos) = self.paused.iter().position(|t| t.id == task_id) {
             let t = self.paused.remove(pos);
-            log::op("DOWNLOAD", &format!("продолжение: {}", t.repo_id));
+            log::op("DOWNLOAD", &format!("resuming: {}", t.repo_id));
             match self.enqueue_task(
                 t.repo_id.clone(),
                 t.dest_subdir.clone(),
@@ -351,7 +351,7 @@ impl DownloadManager {
             ) {
                 Ok(_) => return true,
                 Err(e) => {
-                    log::op("DOWNLOAD", &format!("ошибка продолжения: {e}"));
+                    log::op("DOWNLOAD", &format!("resume error: {e}"));
                     self.paused.insert(pos, t);
                     return false;
                 }
@@ -401,7 +401,7 @@ impl DownloadManager {
         if let Some(pos) = self.queued.iter().position(|t| t.id == task_id) {
             let mut task = self.queued.remove(pos).unwrap();
             task.status = TaskStatus::Paused;
-            log::op("DOWNLOAD", &format!("пауза (очередь): {}", task.repo_id));
+            log::op("DOWNLOAD", &format!("pause (queued): {}", task.repo_id));
             self.paused.push(task);
             return true;
         }
@@ -409,7 +409,7 @@ impl DownloadManager {
             let mut rt = self.running.remove(pos);
             rt.child.kill();
             rt.task.status = TaskStatus::Paused;
-            log::op("DOWNLOAD", &format!("пауза (загрузка): {}", rt.task.repo_id));
+            log::op("DOWNLOAD", &format!("pause (download): {}", rt.task.repo_id));
             self.paused.push(rt.task);
             return true;
         }
@@ -481,7 +481,7 @@ impl DownloadManager {
             let mut task = self.paused.remove(pos);
             task.status = TaskStatus::Cancelled;
             task.finished_at = Some(SystemTime::now());
-            log::op("DOWNLOAD", &format!("снята с паузы: {task_id}"));
+            log::op("DOWNLOAD", &format!("resumed: {task_id}"));
             self.history.push(task);
             self.persist_history();
             return true;
@@ -491,7 +491,7 @@ impl DownloadManager {
             let mut task = self.queued.remove(pos).unwrap();
             task.status = TaskStatus::Cancelled;
             task.finished_at = Some(SystemTime::now());
-            log::op("DOWNLOAD", &format!("задача отменена (очередь): {task_id}"));
+            log::op("DOWNLOAD", &format!("task cancelled (queued): {task_id}"));
             self.history.push(task);
             self.persist_history();
             return true;
@@ -502,7 +502,7 @@ impl DownloadManager {
             rt.child.kill();
             rt.task.status = TaskStatus::Cancelled;
             rt.task.finished_at = Some(SystemTime::now());
-            log::op("DOWNLOAD", &format!("задача отменена (running): {task_id}"));
+            log::op("DOWNLOAD", &format!("task cancelled (running): {task_id}"));
             self.history.push(rt.task);
             self.persist_history();
             return true;
@@ -512,13 +512,13 @@ impl DownloadManager {
 
     /// Сменить каталог кэша для этого менеджера.
     pub fn set_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
-        log::op("CONFIG", &format!("каталог кэша менеджера: {:?}", dir));
+        log::op("CONFIG", &format!("manager cache directory: {:?}", dir));
         self.client = self.client.clone().with_storage_dir(dir);
     }
 
     /// Сменить токен авторизации для этого менеджера.
     pub fn set_token(&mut self, token: Option<String>) {
-        log::op("CONFIG", &format!("токен менеджера: {}", if token.is_some() { "установлен" } else { "сброшен" }));
+        log::op("CONFIG", &format!("manager token: {}", if token.is_some() { "set" } else { "cleared" }));
         self.client = self.client.clone().with_hf_token(token);
     }
 
@@ -593,7 +593,7 @@ impl DownloadManager {
                 TaskStatus::Completed
             } else if looks_auth_required(&stderr_text) {
                 let detail = if detail.is_empty() {
-                    format!("ошибка hf (код {})", code)
+                    format!("hf error (code {})", code)
                 } else {
                     detail
                 };
@@ -601,7 +601,7 @@ impl DownloadManager {
                 TaskStatus::Failed(detail.clone())
             } else {
                 let d = if detail.is_empty() {
-                    format!("код {}", code)
+                    format!("code {}", code)
                 } else {
                     detail
                 };
@@ -615,19 +615,19 @@ impl DownloadManager {
                     let _ = e.send(ManagerEvent::AuthRequired(
                         rt.task.id.clone(),
                         rt.task.repo_id.clone(),
-                        rt.task.error.clone().unwrap_or_else(|| "ошибка авторизации".into()),
+                        rt.task.error.clone().unwrap_or_else(|| "authorization error".into()),
                     ));
                 }
             }
             match &rt.task.status {
                 TaskStatus::Completed => {
-                    log::op("DOWNLOAD", &format!("завершена: {}", rt.task.repo_id));
+                    log::op("DOWNLOAD", &format!("completed: {}", rt.task.repo_id));
                 }
                 TaskStatus::Failed(err) => {
-                    log::op("DOWNLOAD", &format!("ошибка: {} — {}", rt.task.repo_id, err));
+                    log::op("DOWNLOAD", &format!("error: {} — {}", rt.task.repo_id, err));
                 }
                 TaskStatus::Cancelled => {
-                    log::op("DOWNLOAD", &format!("отменена: {}", rt.task.repo_id));
+                    log::op("DOWNLOAD", &format!("cancelled: {}", rt.task.repo_id));
                 }
                 _ => {}
             }
@@ -646,7 +646,7 @@ impl DownloadManager {
                 if let Some(ev) = events {
                     let _ = ev.send(ManagerEvent::Finished(task.id.clone(), task.status.clone()));
                 }
-                log::op("DOWNLOAD", &format!("ошибка подготовки каталога: {} — {e}", task.repo_id));
+                log::op("DOWNLOAD", &format!("directory preparation error: {} — {e}", task.repo_id));
                 self.history.push(task);
                 continue;
             }
@@ -659,7 +659,7 @@ impl DownloadManager {
                     task.started_at = Some(SystemTime::now());
                     let id = task.id.clone();
                     if let Some(e) = events { let _ = e.send(ManagerEvent::Started(id)); }
-                    log::op("DOWNLOAD", &format!("запущена: {} -> {}", task.repo_id, task.target_dir.display()));
+                    log::op("DOWNLOAD", &format!("started: {} -> {}", task.repo_id, task.target_dir.display()));
                     self.running.push(RunningTask { task, child, stderr_lines: Vec::new() });
                 }
                 Err(e) => {
@@ -668,7 +668,7 @@ impl DownloadManager {
                     task.finished_at = Some(SystemTime::now());
                     finalize_target_meta(&task.target_dir);
                     if let Some(ev) = events { let _ = ev.send(ManagerEvent::Finished(task.id.clone(), task.status.clone())); }
-                    log::op("DOWNLOAD", &format!("ошибка запуска: {} — {}", task.repo_id, e));
+                    log::op("DOWNLOAD", &format!("start error: {} — {}", task.repo_id, e));
                     self.history.push(task);
                 }
             }
@@ -687,7 +687,7 @@ fn now_unix_secs() -> u64 {
 /// starting `hf download`.
 fn prepare_target_start(task: &DownloadTask) -> Result<(), String> {
     std::fs::create_dir_all(&task.target_dir).map_err(|e| {
-        format!("не удалось создать каталог {}: {e}", task.target_dir.display())
+        format!("failed to create directory {}: {e}", task.target_dir.display())
     })?;
     let mut meta = storage::read_meta(&task.target_dir).unwrap_or_else(|| {
         storage::RepoMeta::new(&task.repo_id, storage::DEFAULT_REPO_TYPE, &task.dest_subdir)
@@ -704,7 +704,7 @@ fn prepare_target_start(task: &DownloadTask) -> Result<(), String> {
     meta.started_at = Some(meta.started_at.unwrap_or_else(now_unix_secs));
     meta.completed_at = None;
     storage::write_meta(&task.target_dir, &meta).map_err(|e| {
-        format!("не удалось записать метаданные {}: {e}", task.target_dir.display())
+        format!("failed to write metadata {}: {e}", task.target_dir.display())
     })
 }
 
@@ -715,7 +715,7 @@ fn finalize_target_meta(target_dir: &Path) {
     meta.schema = storage::META_SCHEMA;
     meta.completed_at = Some(now_unix_secs());
     if let Err(e) = storage::write_meta(target_dir, &meta) {
-        log::op("DOWNLOAD", &format!("не удалось обновить метаданные {}: {e}", target_dir.display()));
+        log::op("DOWNLOAD", &format!("failed to update metadata {}: {e}", target_dir.display()));
     }
 }
 
@@ -1046,7 +1046,7 @@ mod tests {
             if Instant::now() > deadline { panic!("task not failed in time"); }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(seen_auth, "ожидаем AuthRequired-событие");
+        assert!(seen_auth, "waiting for AuthRequired event");
         let hist: Vec<_> = mgr.history().to_vec();
         let task = hist.iter().find(|t| t.id == id).unwrap();
         assert!(matches!(task.status, TaskStatus::Failed(_)));
@@ -1179,7 +1179,7 @@ mod tests {
         loop {
             mgr.poll(Some(&tx));
             while let Ok(ev) = rx.try_recv() {
-                if let ManagerEvent::AuthRequired(..) = ev { panic!("не должно быть AuthRequired"); }
+                if let ManagerEvent::AuthRequired(..) = ev { panic!("must not be AuthRequired"); }
             }
             let hist: Vec<_> = mgr.history().to_vec();
             if hist.iter().any(|t| t.id == id && matches!(t.status, TaskStatus::Failed(_))) { break; }
@@ -1245,14 +1245,14 @@ mod tests {
         let mut mgr = DownloadManager::new(client, 1);
         let id = mgr.add_with_dest("org/dup".to_string(), "LLM".to_string()).unwrap();
         let err = mgr.add_with_dest("org/dup".to_string(), "Other".to_string()).unwrap_err();
-        assert!(err.contains("уже"), "{err}");
+        assert!(err.contains("already"), "{err}");
         mgr.cancel(&id);
 
         // Collision with another repository's sidecar.
         let foreign = storage_root.join("Other").join("dup.org");
         storage::write_meta(&foreign, &storage::RepoMeta::new("other/one", "model", "Other")).unwrap();
         let err = mgr.add_with_dest("org/dup".to_string(), "Other".to_string()).unwrap_err();
-        assert!(err.contains("занят"), "{err}");
+        assert!(err.contains("already"), "{err}");
     }
 
     #[test]

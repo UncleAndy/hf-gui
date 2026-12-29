@@ -51,7 +51,7 @@ pub fn build() -> (Box, RepoWidgets) {
 
     let header = Box::new(Orientation::Horizontal, 8);
     let back_btn = Button::new();
-    back_btn.set_label("← Назад");
+    back_btn.set_label("← Back");
     header.append(&back_btn);
     let title = Label::new(Some(""));
     title.set_halign(gtk4::Align::Start);
@@ -63,7 +63,7 @@ pub fn build() -> (Box, RepoWidgets) {
     readme_btn.set_label("README");
     header.append(&readme_btn);
     let refresh_btn = Button::new();
-    refresh_btn.set_label("Обновить");
+    refresh_btn.set_label("Refresh");
     header.append(&refresh_btn);
     root.append(&header);
 
@@ -78,7 +78,7 @@ pub fn build() -> (Box, RepoWidgets) {
     let spinner = Spinner::new();
     spinner.set_size_request(32, 32);
     loading.append(&spinner);
-    let loading_label = Label::new(Some("Загрузка сведений о репозитории…"));
+    let loading_label = Label::new(Some("Loading repository details…"));
     loading.append(&loading_label);
     stack.add_named(&loading, Some("loading"));
 
@@ -113,7 +113,7 @@ pub fn build() -> (Box, RepoWidgets) {
     overview_label.set_margin_start(8);
     overview_label.set_margin_end(8);
     overview_scroll.set_child(Some(&overview_label));
-    tabs_stack.add_titled(&overview_scroll, Some("overview"), "Обзор");
+    tabs_stack.add_titled(&overview_scroll, Some("overview"), "Overview");
 
     let files_page = Box::new(Orientation::Vertical, 6);
     let files_top = Box::new(Orientation::Horizontal, 8);
@@ -124,7 +124,7 @@ pub fn build() -> (Box, RepoWidgets) {
     files_status.set_wrap(true);
     files_top.append(&files_status);
     let files_download_btn = Button::new();
-    files_download_btn.set_label("Скачать выбранные");
+    files_download_btn.set_label("Download selected");
     files_download_btn.add_css_class("suggested-action");
     files_top.append(&files_download_btn);
     files_page.append(&files_top);
@@ -136,57 +136,57 @@ pub fn build() -> (Box, RepoWidgets) {
     files_list.set_selection_mode(gtk4::SelectionMode::None);
     files_scroll.set_child(Some(&files_list));
     files_page.append(&files_scroll);
-    tabs_stack.add_titled(&files_page, Some("files"), "Файлы");
+    tabs_stack.add_titled(&files_page, Some("files"), "Files");
 
     // Discussions / pull requests tab.
     let disc_page = Box::new(Orientation::Vertical, 6);
     let disc_row1 = Box::new(Orientation::Horizontal, 6);
     let disc_list_btn = Button::new();
-    disc_list_btn.set_label("Список");
+    disc_list_btn.set_label("List");
     disc_row1.append(&disc_list_btn);
     let disc_num = Entry::new();
     disc_num.set_placeholder_text(Some("№"));
     disc_num.set_width_chars(6);
     disc_row1.append(&disc_num);
     let disc_info_btn = Button::new();
-    disc_info_btn.set_label("Инфо");
+    disc_info_btn.set_label("Info");
     disc_row1.append(&disc_info_btn);
     let disc_diff_btn = Button::new();
     disc_diff_btn.set_label("Diff");
     disc_row1.append(&disc_diff_btn);
     let disc_close_btn = Button::new();
-    disc_close_btn.set_label("Закрыть");
+    disc_close_btn.set_label("Close");
     disc_row1.append(&disc_close_btn);
     let disc_reopen_btn = Button::new();
-    disc_reopen_btn.set_label("Открыть");
+    disc_reopen_btn.set_label("Open");
     disc_row1.append(&disc_reopen_btn);
     let disc_merge_btn = Button::new();
-    disc_merge_btn.set_label("Слить PR");
+    disc_merge_btn.set_label("Merge PR");
     disc_row1.append(&disc_merge_btn);
     disc_page.append(&disc_row1);
 
     let disc_row2 = Box::new(Orientation::Horizontal, 6);
     let disc_title = Entry::new();
-    disc_title.set_placeholder_text(Some("Заголовок"));
+    disc_title.set_placeholder_text(Some("Title"));
     disc_title.set_hexpand(true);
     disc_row2.append(&disc_title);
     let disc_body = Entry::new();
-    disc_body.set_placeholder_text(Some("Текст / комментарий (Markdown)"));
+    disc_body.set_placeholder_text(Some("Body / comment (Markdown)"));
     disc_body.set_hexpand(true);
     disc_row2.append(&disc_body);
     let disc_pr = CheckButton::with_label("PR");
     disc_row2.append(&disc_pr);
     let disc_create_btn = Button::new();
-    disc_create_btn.set_label("Создать");
+    disc_create_btn.set_label("Create");
     disc_row2.append(&disc_create_btn);
     disc_page.append(&disc_row2);
 
     let disc_row3 = Box::new(Orientation::Horizontal, 6);
     let disc_comment_btn = Button::new();
-    disc_comment_btn.set_label("Комментировать");
+    disc_comment_btn.set_label("Comment");
     disc_row3.append(&disc_comment_btn);
     let disc_rename_btn = Button::new();
-    disc_rename_btn.set_label("Переименовать");
+    disc_rename_btn.set_label("Rename");
     disc_row3.append(&disc_rename_btn);
     disc_page.append(&disc_row3);
 
@@ -201,7 +201,7 @@ pub fn build() -> (Box, RepoWidgets) {
     disc_result.add_css_class("hf-gui-row-meta");
     disc_scroll.set_child(Some(&disc_result));
     disc_page.append(&disc_scroll);
-    tabs_stack.add_titled(&disc_page, Some("discussions"), "Обсуждения");
+    tabs_stack.add_titled(&disc_page, Some("discussions"), "Discussions");
 
     content.append(&tabs_stack);
     stack.add_named(&content, Some("content"));
@@ -262,7 +262,7 @@ pub fn show_loading(widgets: &RepoWidgets, repo_type: RepoType, repo_id: &str) {
 /// Show an error state.
 pub fn set_error(widgets: &RepoWidgets, message: &str) {
     widgets.spinner.stop();
-    widgets.error_label.set_text(&format!("Не удалось загрузить репозиторий: {message}"));
+    widgets.error_label.set_text(&format!("Failed to load repository: {message}"));
     widgets.stack.set_visible_child_name("error");
 }
 
@@ -285,7 +285,7 @@ fn populate_files(widgets: &RepoWidgets, files: &[RepoFile]) {
     widgets.file_checks.borrow_mut().clear();
     let total_bytes: u64 = files.iter().filter_map(|f| f.size).sum();
     widgets.files_status.set_text(&format!(
-        "Файлов: {} • размер: {}",
+        "Files: {} • size: {}",
         files.len(),
         format_size(total_bytes)
     ));
@@ -312,7 +312,7 @@ fn populate_files(widgets: &RepoWidgets, files: &[RepoFile]) {
         if let Some(size) = f.size {
             meta.push_str(&format_size(size));
         } else {
-            meta.push_str("каталог");
+            meta.push_str("directory");
         }
         if let Some(c) = &f.last_commit {
             if let Some(date) = &c.date {
@@ -353,24 +353,24 @@ pub fn selected_files(widgets: &RepoWidgets) -> Vec<String> {
 fn overview_text(repo_type: RepoType, info: &ModelInfo) -> String {
     let mut lines = Vec::new();
     let type_name = match repo_type {
-        RepoType::Model => "модель",
-        RepoType::Dataset => "датасет",
-        RepoType::Space => "пространство",
+        RepoType::Model => "model",
+        RepoType::Dataset => "dataset",
+        RepoType::Space => "space",
     };
-    lines.push(format!("Тип: {type_name}"));
+    lines.push(format!("Type: {type_name}"));
     lines.push(format!("ID: {}", info.id));
     if let Some(a) = &info.author {
-        lines.push(format!("Автор: {a}"));
+        lines.push(format!("Author: {a}"));
     }
     let mut stats = String::new();
     if let Some(d) = info.downloads {
-        stats.push_str(&format!("скачиваний: {d}"));
+        stats.push_str(&format!("downloads: {d}"));
     }
     if let Some(l) = info.likes {
         if !stats.is_empty() {
             stats.push_str(" • ");
         }
-        stats.push_str(&format!("лайков: {l}"));
+        stats.push_str(&format!("likes: {l}"));
     }
     if !stats.is_empty() {
         lines.push(stats);
@@ -379,7 +379,7 @@ fn overview_text(repo_type: RepoType, info: &ModelInfo) -> String {
         lines.push(format!("Pipeline: {t}"));
     }
     if let Some(l) = &info.library_name {
-        lines.push(format!("Библиотека: {l}"));
+        lines.push(format!("Library: {l}"));
     }
     if let Some(sdk) = &info.sdk {
         lines.push(format!("SDK: {sdk}"));
@@ -395,26 +395,26 @@ fn overview_text(repo_type: RepoType, info: &ModelInfo) -> String {
         }
     }
     if let Some(c) = &info.created_at {
-        lines.push(format!("Создано: {c}"));
+        lines.push(format!("Created: {c}"));
     }
     if let Some(m) = &info.last_modified {
-        lines.push(format!("Изменено: {m}"));
+        lines.push(format!("Modified: {m}"));
     }
     lines.push(format!(
         "Gated: {} • Private: {}",
-        if info.gated == Some(true) { "да" } else { "нет" },
-        if info.private == Some(true) { "да" } else { "нет" }
+        if info.gated == Some(true) { "yes" } else { "no" },
+        if info.private == Some(true) { "yes" } else { "no" }
     ));
     if let Some(sha) = &info.sha {
         lines.push(format!("SHA: {sha}"));
     }
     if let Some(st) = &info.safetensors {
         if let Some(total) = st.get("total").and_then(|v| v.as_u64()) {
-            lines.push(format!("Параметров (safetensors): {}", total));
+            lines.push(format!("Parameters (safetensors): {}", total));
         }
     }
     if !info.tags.is_empty() {
-        lines.push(format!("Теги: {}", info.tags.join(", ")));
+        lines.push(format!("Tags: {}", info.tags.join(", ")));
     }
     lines.join("\n")
 }

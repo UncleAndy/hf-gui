@@ -84,7 +84,7 @@ pub fn run() {
     {
         let root = storage_dir.clone().unwrap_or_else(crate::storage::default_storage_dir);
         if let Err(e) = std::fs::create_dir_all(&root) {
-            log::op("APP", &format!("не удалось создать каталог хранения {}: {e}", root.display()));
+            log::op("APP", &format!("failed to create storage directory {}: {e}", root.display()));
         }
     }
 
@@ -100,7 +100,7 @@ pub fn run() {
     let mut state = AppState::new(config);
     state.hf_token = hf_token;
     let ctx = Rc::new(std::cell::RefCell::new(AppCtx::new(state, mgr, upload_mgr)));
-    log::op("APP", &format!("запущено, каталог хранения: {}", ctx.borrow().state.effective_storage_dir().display()));
+    log::op("APP", &format!("started, storage directory: {}", ctx.borrow().state.effective_storage_dir().display()));
 
     let app = adw::Application::new(
         Some("com.uncleandyv.hfgui"),
@@ -468,7 +468,7 @@ fn wire_settings(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     ui.borrow().settings.token_save_btn.connect_clicked(move |_| {
         let token = ui_t.borrow().settings.token_entry.text().trim().to_string();
         if token.is_empty() {
-            ui_t.borrow().settings.token_info.set_text("Введите токен (hf_…)");
+            ui_t.borrow().settings.token_info.set_text("Enter token (hf_…)");
             return;
         }
         apply_token(&ctx_t, &ui_t, &token);
@@ -580,8 +580,8 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         if files.is_empty() {
             show_info_dialog(
                 &window,
-                "Файлы не выбраны",
-                "Отметьте хотя бы один файл во вкладке «Файлы».",
+                "No files selected",
+                "Select at least one file in the Files tab.",
             );
             return;
         }
@@ -694,7 +694,7 @@ fn wire_uploads(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
             let w = ui_u.borrow();
             w.uploads
                 .status
-                .set_text("Укажите репозиторий и локальный файл/папку");
+                .set_text("Specify repository and local file/folder");
             return;
         }
         let mode = if mode_id == "large" {
@@ -731,12 +731,12 @@ fn wire_uploads(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         );
         match result {
             Ok(id) => {
-                log::op("UPLOAD", &format!("поставлена из UI: {repo_id} (id={id})"));
+                log::op("UPLOAD", &format!("queued from UI: {repo_id} (id={id})"));
                 ui_u.borrow_mut().uploads_dirty = true;
                 render_uploads(&ctx_u, &ui_u);
             }
             Err(e) => {
-                ui_u.borrow().uploads.status.set_text(&format!("Ошибка: {e}"));
+                ui_u.borrow().uploads.status.set_text(&format!("Error: {e}"));
             }
         }
     });
@@ -774,13 +774,13 @@ fn render_uploads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCe
         )
     };
     let status = format!(
-        "Активных: {running} • В очереди: {queued} • Завершено: {completed} • История: {history_len}"
+        "Active: {running} • Queued: {queued} • Completed: {completed} • History: {history_len}"
     );
     let ctx_c = ctx.clone();
     let ui_c = ui.clone();
     uploads_page::render_tasks(&w.uploads, &status, &tasks, move |id| {
         let ok = ctx_c.borrow_mut().upload_manager.cancel(id);
-        log::op("UPLOAD", &format!("отмена {id}: {ok}"));
+        log::op("UPLOAD", &format!("cancel {id}: {ok}"));
         ui_c.borrow_mut().uploads_dirty = true;
     });
 }
@@ -801,13 +801,13 @@ fn wire_datasets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
             ui_l.borrow()
                 .datasets
                 .status
-                .set_text("Укажите ID датасета");
+                .set_text("Specify dataset ID");
             return;
         }
         ui_l.borrow()
             .datasets
             .status
-            .set_text("Leaderboard: запрос…");
+            .set_text("Leaderboard: requesting…");
         run_dataset_tool(&ctx_l, move |c| {
             c.datasets_leaderboard(&id, limit)
                 .map(json_pretty)
@@ -830,10 +830,10 @@ fn wire_datasets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
             ui_p.borrow()
                 .datasets
                 .status
-                .set_text("Укажите ID датасета");
+                .set_text("Specify dataset ID");
             return;
         }
-        ui_p.borrow().datasets.status.set_text("Parquet: запрос…");
+        ui_p.borrow().datasets.status.set_text("Parquet: requesting…");
         let subset_opt = if subset.is_empty() { None } else { Some(subset) };
         let split_opt = if split.is_empty() { None } else { Some(split) };
         run_dataset_tool(&ctx_p, move |c| {
@@ -851,10 +851,10 @@ fn wire_datasets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
             ui_s.borrow()
                 .datasets
                 .status
-                .set_text("Введите SQL-запрос");
+                .set_text("Enter SQL query");
             return;
         }
-        ui_s.borrow().datasets.status.set_text("SQL: выполнение…");
+        ui_s.borrow().datasets.status.set_text("SQL: running…");
         run_dataset_tool(&ctx_s, move |c| {
             c.datasets_sql(&sql).map_err(|e| e.to_string())
         });
@@ -874,8 +874,8 @@ where
     std::thread::spawn(move || {
         let res = f(&client);
         match &res {
-            Ok(out) => log::op("DATASET", &format!("ok ({} симв.)", out.len())),
-            Err(e) => log::op("DATASET", &format!("ошибка: {e}")),
+            Ok(out) => log::op("DATASET", &format!("ok ({} chars)", out.len())),
+            Err(e) => log::op("DATASET", &format!("error: {e}")),
         }
         let _ = evt_tx.send(UiEvent::DatasetToolDone(res));
     });
@@ -890,8 +890,8 @@ where
     std::thread::spawn(move || {
         let res = f(&client);
         match &res {
-            Ok(out) => log::op("SPACE", &format!("ok ({} симв.)", out.len())),
-            Err(e) => log::op("SPACE", &format!("ошибка: {e}")),
+            Ok(out) => log::op("SPACE", &format!("ok ({} chars)", out.len())),
+            Err(e) => log::op("SPACE", &format!("error: {e}")),
         }
         let _ = evt_tx.send(UiEvent::SpacesToolDone(res));
     });
@@ -921,10 +921,10 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
             )
         };
         if id.is_empty() {
-            ui_l.borrow().spaces.status.set_text("Укажите ID пространства");
+            ui_l.borrow().spaces.status.set_text("Specify space ID");
             return;
         }
-        ui_l.borrow().spaces.status.set_text("Логи: загрузка…");
+        ui_l.borrow().spaces.status.set_text("Logs: loading…");
         run_space_tool(&ctx_l, move |c| {
             c.space_logs(&id, build, tail).map_err(|e| e.to_string())
         });
@@ -941,8 +941,8 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         let ui_c = ui_p.clone();
         let ctx_c = ctx_p.clone();
         let detail = id.clone();
-        ask_confirm(&ui_p, "Приостановить Space?", &detail, move || {
-            ui_c.borrow().spaces.status.set_text("Пауза…");
+        ask_confirm(&ui_p, "Pause Space?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Pausing…");
             run_space_tool(&ctx_c, move |c| c.space_pause(&id).map_err(|e| e.to_string()));
         });
     });
@@ -957,8 +957,8 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         let ui_c = ui_r.clone();
         let ctx_c = ctx_r.clone();
         let detail = id.clone();
-        ask_confirm(&ui_r, "Перезапустить Space?", &detail, move || {
-            ui_c.borrow().spaces.status.set_text("Перезапуск…");
+        ask_confirm(&ui_r, "Restart Space?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Restarting…");
             run_space_tool(&ctx_c, move |c| {
                 c.space_restart(&id, false).map_err(|e| e.to_string())
             });
@@ -979,10 +979,10 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
             let ctx_c = ctx_f.clone();
             ask_confirm(
                 &ui_f,
-                "Перезапустить с пересборкой?",
-                "Space будет пересобран с нуля.",
+                "Factory reboot?",
+                "Space will be rebuilt from scratch.",
                 move || {
-                    ui_c.borrow().spaces.status.set_text("Пересборка…");
+                    ui_c.borrow().spaces.status.set_text("Rebuilding…");
                     run_space_tool(&ctx_c, move |c| {
                         c.space_restart(&id, true).map_err(|e| e.to_string())
                     });
@@ -1000,8 +1000,8 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         let ui_c = ui_d.clone();
         let ctx_c = ctx_d.clone();
         let detail = id.clone();
-        ask_confirm(&ui_d, "Остановить dev-mode?", &detail, move || {
-            ui_c.borrow().spaces.status.set_text("Остановка dev-mode…");
+        ask_confirm(&ui_d, "Stop dev-mode?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Stopping dev-mode…");
             run_space_tool(&ctx_c, move |c| {
                 c.space_dev_mode(&id, true).map_err(|e| e.to_string())
             });
@@ -1012,7 +1012,7 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
     let ui_h = ui.clone();
     let ctx_h = ctx.clone();
     ui.borrow().spaces.hardware_btn.connect_clicked(move |_| {
-        log::op("SPACE", "spaces hardware: запрос");
+        log::op("SPACE", "spaces hardware: requesting");
         run_space_tool(&ctx_h, |c| c.spaces_hardware().map_err(|e| e.to_string()));
         let _ = &ui_h;
     });
@@ -1037,7 +1037,7 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
                 .borrow()
                 .spaces
                 .status
-                .set_text("Укажите sleep-time и/или hardware");
+                .set_text("Specify sleep-time and/or hardware");
             return;
         }
         let sleep = if sleep_raw.is_empty() {
@@ -1050,13 +1050,13 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
                         .borrow()
                         .spaces
                         .status
-                        .set_text("sleep-time должен быть числом");
+                        .set_text("sleep-time must be a number");
                     return;
                 }
             }
         };
         let hw_opt = if hw.is_empty() { None } else { Some(hw) };
-        ui_ss.borrow().spaces.status.set_text("Настройки: применяем…");
+        ui_ss.borrow().spaces.status.set_text("Settings: applying…");
         run_space_tool(&ctx_ss, move |c| {
             c.space_settings(&id, sleep, hw_opt.as_deref())
                 .map_err(|e| e.to_string())
@@ -1095,7 +1095,7 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
                 .borrow()
                 .spaces
                 .status
-                .set_text("Укажите ID пространства и локальный файл");
+                .set_text("Specify space ID and local file");
             return;
         }
         let remote_opt = if remote.is_empty() { None } else { Some(remote) };
@@ -1147,7 +1147,7 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
                     .borrow()
                     .spaces
                     .status
-                    .set_text("Укажите volume spec в поле значения");
+                    .set_text("Specify volume spec in the value field");
                 return;
             }
             ui_ca.borrow().spaces.status.set_text("Volumes set…");
@@ -1158,11 +1158,11 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
             return;
         }
         if key.is_empty() {
-            ui_ca.borrow().spaces.status.set_text("Укажите KEY");
+            ui_ca.borrow().spaces.status.set_text("Specify KEY");
             return;
         }
         let pair = format!("{key}={value}");
-        ui_ca.borrow().spaces.status.set_text("Сохранение…");
+        ui_ca.borrow().spaces.status.set_text("Saving…");
         if kind == "variable" {
             run_space_tool(&ctx_ca, move |c| {
                 c.space_variables_add(&id, &[pair]).map_err(|e| e.to_string())
@@ -1194,18 +1194,18 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
             return;
         }
         if kind != "volume" && key.is_empty() {
-            ui_cd.borrow().spaces.status.set_text("Укажите KEY");
+            ui_cd.borrow().spaces.status.set_text("Specify KEY");
             return;
         }
         let ui_c = ui_cd.clone();
         let ctx_c = ctx_cd.clone();
         let detail = if kind == "volume" {
-            "Удалить все volumes у Space?".to_string()
+            "Delete all volumes of the Space?".to_string()
         } else {
-            format!("Удалить {kind} «{key}» у {id}?")
+            format!("Delete {kind} {key} of {id}?")
         };
-        ask_confirm(&ui_cd, "Удалить?", &detail, move || {
-            ui_c.borrow().spaces.status.set_text("Удаление…");
+        ask_confirm(&ui_cd, "Delete?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Deleting…");
             if kind == "volume" {
                 run_space_tool(&ctx_c, move |c| {
                     c.space_volumes_delete(&id).map_err(|e| e.to_string())
@@ -1240,7 +1240,7 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         if id.is_empty() {
             return;
         }
-        ui_cl.borrow().spaces.status.set_text("Список…");
+        ui_cl.borrow().spaces.status.set_text("List…");
         match kind.as_str() {
             "variable" => run_space_tool(&ctx_cl, move |c| {
                 c.space_variables_list(&id).map_err(|e| e.to_string())
@@ -1278,8 +1278,8 @@ where
     std::thread::spawn(move || {
         let res = f(&client);
         match &res {
-            Ok(out) => log::op("TOOL", &format!("{tag}: ok ({} симв.)", out.len())),
-            Err(e) => log::op("TOOL", &format!("{tag}: ошибка: {e}")),
+            Ok(out) => log::op("TOOL", &format!("{tag}: ok ({} chars)", out.len())),
+            Err(e) => log::op("TOOL", &format!("{tag}: error: {e}")),
         }
         let _ = evt_tx.send(UiEvent::MiscToolDone(tag.to_string(), res));
     });
@@ -1298,7 +1298,7 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
         if id.is_empty() {
             return;
         }
-        set_disc_status(&ui_l, "Список обсуждений…");
+        set_disc_status(&ui_l, "Listing discussions…");
         run_misc_tool(&ctx_l, "discussions", move |c| {
             c.discussions_list(kind, &id, None, 30)
                 .map(json_pretty)
@@ -1313,10 +1313,10 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
         let (id, kind) = current_repo(&ui_i);
         let num = { parse_num(&ui_i.borrow().repo.disc_num.text()) };
         let Some(num) = num else {
-            set_disc_status(&ui_i, "Укажите номер обсуждения");
+            set_disc_status(&ui_i, "Specify discussion number");
             return;
         };
-        set_disc_status(&ui_i, "Инфо…");
+        set_disc_status(&ui_i, "Info…");
         run_misc_tool(&ctx_i, "discussions", move |c| {
             c.discussion_info(kind, &id, num)
                 .map(json_pretty)
@@ -1330,7 +1330,7 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
     ui.borrow().repo.disc_diff_btn.connect_clicked(move |_| {
         let (id, kind) = current_repo(&ui_df);
         let Some(num) = parse_num(&ui_df.borrow().repo.disc_num.text()) else {
-            set_disc_status(&ui_df, "Укажите номер обсуждения");
+            set_disc_status(&ui_df, "Specify discussion number");
             return;
         };
         set_disc_status(&ui_df, "Diff…");
@@ -1353,10 +1353,10 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         if id.is_empty() || title.is_empty() {
-            set_disc_status(&ui_cr, "Укажите репозиторий и заголовок");
+            set_disc_status(&ui_cr, "Specify repository and title");
             return;
         }
-        set_disc_status(&ui_cr, "Создание…");
+        set_disc_status(&ui_cr, "Creating…");
         run_misc_tool(&ctx_cr, "discussions", move |c| {
             c.discussion_create(kind, &id, &title, &body, pr)
                 .map_err(|e| e.to_string())
@@ -1376,14 +1376,14 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         let Some(num) = num else {
-            set_disc_status(&ui_cm, "Укажите номер обсуждения");
+            set_disc_status(&ui_cm, "Specify discussion number");
             return;
         };
         if body.trim().is_empty() {
-            set_disc_status(&ui_cm, "Введите текст комментария");
+            set_disc_status(&ui_cm, "Enter comment text");
             return;
         }
-        set_disc_status(&ui_cm, "Комментарий…");
+        set_disc_status(&ui_cm, "Commenting…");
         run_misc_tool(&ctx_cm, "discussions", move |c| {
             c.discussion_comment(kind, &id, num, &body)
                 .map_err(|e| e.to_string())
@@ -1403,16 +1403,16 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         let Some(num) = num else {
-            set_disc_status(&ui_cl, "Укажите номер обсуждения");
+            set_disc_status(&ui_cl, "Specify discussion number");
             return;
         };
         let ui_c = ui_cl.clone();
         let ctx_c = ctx_cl.clone();
-        let detail = format!("Закрыть обсуждение #{num}?");
+        let detail = format!("Close discussion #{num}?");
         let id_c = id.clone();
         let body_c = body.clone();
-        ask_confirm(&ui_cl, "Закрыть обсуждение?", &detail, move || {
-            set_disc_status(&ui_c, "Закрытие…");
+        ask_confirm(&ui_cl, "Close discussion?", &detail, move || {
+            set_disc_status(&ui_c, "Closing…");
             run_misc_tool(&ctx_c, "discussions", move |c| {
                 let comment = if body_c.trim().is_empty() {
                     None
@@ -1438,10 +1438,10 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         let Some(num) = num else {
-            set_disc_status(&ui_ro, "Укажите номер обсуждения");
+            set_disc_status(&ui_ro, "Specify discussion number");
             return;
         };
-        set_disc_status(&ui_ro, "Открытие…");
+        set_disc_status(&ui_ro, "Reopening…");
         run_misc_tool(&ctx_ro, "discussions", move |c| {
             let comment = if body.trim().is_empty() {
                 None
@@ -1466,14 +1466,14 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         let Some(num) = num else {
-            set_disc_status(&ui_rn, "Укажите номер обсуждения");
+            set_disc_status(&ui_rn, "Specify discussion number");
             return;
         };
         if title.is_empty() {
-            set_disc_status(&ui_rn, "Введите новый заголовок");
+            set_disc_status(&ui_rn, "Enter a new title");
             return;
         }
-        set_disc_status(&ui_rn, "Переименование…");
+        set_disc_status(&ui_rn, "Renaming…");
         run_misc_tool(&ctx_rn, "discussions", move |c| {
             c.discussion_rename(kind, &id, num, &title)
                 .map_err(|e| e.to_string())
@@ -1493,15 +1493,15 @@ fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::Re
             )
         };
         let Some(num) = num else {
-            set_disc_status(&ui_mg, "Укажите номер обсуждения");
+            set_disc_status(&ui_mg, "Specify discussion number");
             return;
         };
         let ui_c = ui_mg.clone();
         let ctx_c = ctx_mg.clone();
-        let detail = format!("Слить pull request #{num}?");
+        let detail = format!("Merge pull request #{num}?");
         let id_c = id.clone();
-        ask_confirm(&ui_mg, "Слить PR?", &detail, move || {
-            set_disc_status(&ui_c, "Слияние…");
+        ask_confirm(&ui_mg, "Merge PR?", &detail, move || {
+            set_disc_status(&ui_c, "Merging…");
             run_misc_tool(&ctx_c, "discussions", move |c| {
                 let comment = if body.trim().is_empty() {
                     None
@@ -1531,7 +1531,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
                 c.limit.value().round() as u32,
             )
         };
-        collections_page::set_result(&ui_l.borrow().collections, "Список…", "");
+        collections_page::set_result(&ui_l.borrow().collections, "List…", "");
         let owner_opt = if owner.is_empty() { None } else { Some(owner) };
         let item_opt = if item.is_empty() { None } else { Some(item) };
         run_misc_tool(&ctx_l, "collections", move |c| {
@@ -1548,7 +1548,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         if slug.is_empty() {
             return;
         }
-        collections_page::set_result(&ui_i.borrow().collections, "Инфо…", "");
+        collections_page::set_result(&ui_i.borrow().collections, "Info…", "");
         run_misc_tool(&ctx_i, "collections", move |c| {
             c.collection_info(&slug).map(json_pretty).map_err(|e| e.to_string())
         });
@@ -1570,7 +1570,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         if title.is_empty() {
             return;
         }
-        collections_page::set_result(&ui_cr.borrow().collections, "Создание…", "");
+        collections_page::set_result(&ui_cr.borrow().collections, "Creating…", "");
         let ns = if namespace.is_empty() { None } else { Some(namespace) };
         let d = if desc.is_empty() { None } else { Some(desc) };
         run_misc_tool(&ctx_cr, "collections", move |c| {
@@ -1595,7 +1595,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         if slug.is_empty() {
             return;
         }
-        collections_page::set_result(&ui_up.borrow().collections, "Обновление…", "");
+        collections_page::set_result(&ui_up.borrow().collections, "Updating…", "");
         let t = if title.is_empty() { None } else { Some(title) };
         let d = if desc.is_empty() { None } else { Some(desc) };
         run_misc_tool(&ctx_up, "collections", move |c| {
@@ -1613,10 +1613,10 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         }
         let ui_c = ui_del.clone();
         let ctx_c = ctx_del.clone();
-        let detail = format!("Удалить коллекцию {slug}?");
+        let detail = format!("Delete collection {slug}?");
         let slug_c = slug.clone();
-        ask_confirm(&ui_del, "Удалить коллекцию?", &detail, move || {
-            collections_page::set_result(&ui_c.borrow().collections, "Удаление…", "");
+        ask_confirm(&ui_del, "Delete collection?", &detail, move || {
+            collections_page::set_result(&ui_c.borrow().collections, "Deleting…", "");
             run_misc_tool(&ctx_c, "collections", move |c| {
                 c.collection_delete(&slug_c).map_err(|e| e.to_string())
             });
@@ -1639,7 +1639,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         if slug.is_empty() || item_id.is_empty() {
             return;
         }
-        collections_page::set_result(&ui_add.borrow().collections, "Добавление…", "");
+        collections_page::set_result(&ui_add.borrow().collections, "Adding…", "");
         let n = if note.is_empty() { None } else { Some(note) };
         run_misc_tool(&ctx_add, "collections", move |c| {
             c.collection_add_item(&slug, &item_id, &item_type, n.as_deref())
@@ -1665,7 +1665,7 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         }
         let pos = if pos_raw.is_empty() { None } else { pos_raw.parse::<i64>().ok() };
         let n = if note.is_empty() { None } else { Some(note) };
-        collections_page::set_result(&ui_upd.borrow().collections, "Обновление item…", "");
+        collections_page::set_result(&ui_upd.borrow().collections, "Updating item…", "");
         run_misc_tool(&ctx_upd, "collections", move |c| {
             c.collection_update_item(&slug, &obj_id, n.as_deref(), pos)
                 .map_err(|e| e.to_string())
@@ -1688,9 +1688,9 @@ fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell
         }
         let ui_c = ui_di.clone();
         let ctx_c = ctx_di.clone();
-        let detail = format!("Удалить item {obj_id} из {slug}?");
-        ask_confirm(&ui_di, "Удалить item?", &detail, move || {
-            collections_page::set_result(&ui_c.borrow().collections, "Удаление item…", "");
+        let detail = format!("Delete item {obj_id} from {slug}?");
+        ask_confirm(&ui_di, "Delete item?", &detail, move || {
+            collections_page::set_result(&ui_c.borrow().collections, "Deleting item…", "");
             run_misc_tool(&ctx_c, "collections", move |c| {
                 c.collection_delete_item(&slug, &obj_id).map_err(|e| e.to_string())
             });
@@ -1703,7 +1703,7 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
     let ui_l = ui.clone();
     let ctx_l = ctx.clone();
     ui.borrow().webhooks.list_btn.connect_clicked(move |_| {
-        webhooks_page::set_result(&ui_l.borrow().webhooks, "Список…", "");
+        webhooks_page::set_result(&ui_l.borrow().webhooks, "List…", "");
         run_misc_tool(&ctx_l, "webhooks", |c| {
             c.webhooks_list().map(json_pretty).map_err(|e| e.to_string())
         });
@@ -1716,7 +1716,7 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
         if id.is_empty() {
             return;
         }
-        webhooks_page::set_result(&ui_i.borrow().webhooks, "Инфо…", "");
+        webhooks_page::set_result(&ui_i.borrow().webhooks, "Info…", "");
         run_misc_tool(&ctx_i, "webhooks", move |c| {
             c.webhook_info(&id).map(json_pretty).map_err(|e| e.to_string())
         });
@@ -1735,7 +1735,7 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
                 wh.secret.text().trim().to_string(),
             )
         };
-        webhooks_page::set_result(&ui_cr.borrow().webhooks, "Создание…", "");
+        webhooks_page::set_result(&ui_cr.borrow().webhooks, "Creating…", "");
         let u = if url.is_empty() { None } else { Some(url) };
         let wv = if watch.is_empty() { None } else { Some(watch) };
         let d = if domain.is_empty() { None } else { Some(domain) };
@@ -1763,7 +1763,7 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
         if id.is_empty() {
             return;
         }
-        webhooks_page::set_result(&ui_up.borrow().webhooks, "Обновление…", "");
+        webhooks_page::set_result(&ui_up.borrow().webhooks, "Updating…", "");
         let u = if url.is_empty() { None } else { Some(url) };
         let wv = if watch.is_empty() { None } else { Some(watch) };
         let d = if domain.is_empty() { None } else { Some(domain) };
@@ -1783,10 +1783,10 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
         }
         let ui_c = ui_del.clone();
         let ctx_c = ctx_del.clone();
-        let detail = format!("Удалить вебхук {id}?");
+        let detail = format!("Delete webhook {id}?");
         let id_c = id.clone();
-        ask_confirm(&ui_del, "Удалить вебхук?", &detail, move || {
-            webhooks_page::set_result(&ui_c.borrow().webhooks, "Удаление…", "");
+        ask_confirm(&ui_del, "Delete webhook?", &detail, move || {
+            webhooks_page::set_result(&ui_c.borrow().webhooks, "Deleting…", "");
             run_misc_tool(&ctx_c, "webhooks", move |c| {
                 c.webhook_delete(&id_c).map_err(|e| e.to_string())
             });
@@ -1808,7 +1808,7 @@ fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<Ap
             }
             webhooks_page::set_result(
                 &ui_e.borrow().webhooks,
-                if enable { "Включение…" } else { "Выключение…" },
+                if enable { "Enabling…" } else { "Disabling…" },
                 "",
             );
             run_misc_tool(&ctx_e, "webhooks", move |c| {
@@ -1836,7 +1836,7 @@ fn wire_papers(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
                 p.limit.value().round() as u32,
             )
         };
-        papers_page::set_result(&ui_l.borrow().papers, "Список статей…", "");
+        papers_page::set_result(&ui_l.borrow().papers, "Listing papers…", "");
         let d = if date.is_empty() { None } else { Some(date) };
         let wk = if week.is_empty() { None } else { Some(week) };
         let mo = if month.is_empty() { None } else { Some(month) };
@@ -1861,7 +1861,7 @@ fn wire_papers(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         if query.is_empty() {
             return;
         }
-        papers_page::set_result(&ui_s.borrow().papers, "Поиск…", "");
+        papers_page::set_result(&ui_s.borrow().papers, "Searching…", "");
         run_misc_tool(&ctx_s, "papers", move |c| {
             c.papers_search(&query, limit).map(json_pretty).map_err(|e| e.to_string())
         });
@@ -1874,7 +1874,7 @@ fn wire_papers(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
         if id.is_empty() {
             return;
         }
-        papers_page::set_result(&ui_i.borrow().papers, "Инфо…", "");
+        papers_page::set_result(&ui_i.borrow().papers, "Info…", "");
         run_misc_tool(&ctx_i, "papers", move |c| {
             c.paper_info(&id).map(json_pretty).map_err(|e| e.to_string())
         });
@@ -1942,17 +1942,17 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             )
         };
         if image.is_empty() {
-            jobs_page::set_result(&ui_run.borrow().jobs, "Укажите образ", "");
+            jobs_page::set_result(&ui_run.borrow().jobs, "Specify image", "");
             return;
         }
         let ui_c = ui_run.clone();
         let ctx_c = ctx_run.clone();
         ask_confirm(
             &ui_run,
-            "Запустить Job?",
-            "Ресурсы HF Jobs могут быть платными. Продолжить?",
+            "Run Job?",
+            "HF Jobs resources may be billable. Continue?",
             move || {
-                jobs_page::set_result(&ui_c.borrow().jobs, "Запуск Job…", "");
+                jobs_page::set_result(&ui_c.borrow().jobs, "Starting Job…", "");
                 let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
                 let ef = if env_file.is_empty() { None } else { Some(env_file.clone()) };
                 let sf = if secrets_file.is_empty() { None } else { Some(secrets_file.clone()) };
@@ -2020,9 +2020,9 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         }
         let ui_cc = ui_c.clone();
         let ctx_cc = ctx_c.clone();
-        let detail = format!("Отменить job {id}?");
+        let detail = format!("Cancel job {id}?");
         let id_c = id.clone();
-        ask_confirm(&ui_c, "Отменить Job?", &detail, move || {
+        ask_confirm(&ui_c, "Cancel Job?", &detail, move || {
             jobs_page::set_result(&ui_cc.borrow().jobs, "cancel…", "");
             let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
             run_misc_tool(&ctx_cc, "jobs", move |c| {
@@ -2076,7 +2076,7 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             )
         };
         if script.is_empty() {
-            jobs_page::set_result(&ui_uv.borrow().jobs, "Укажите UV script", "");
+            jobs_page::set_result(&ui_uv.borrow().jobs, "Specify UV script", "");
             return;
         }
         let opt = |v: String| if v.is_empty() { None } else { Some(v) };
@@ -2092,8 +2092,8 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         let ctx_c = ctx_uv.clone();
         ask_confirm(
             &ui_uv,
-            "Запустить UV script?",
-            "HF Jobs — платный ресурс. Продолжить?",
+            "Run UV script?",
+            "HF Jobs is a paid resource. Continue?",
             move || {
                 jobs_page::set_result(&ui_c.borrow().jobs, "uv run…", "");
                 let script_c = script.clone();
@@ -2168,12 +2168,12 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             )
         };
         if schedule.is_empty() || image.is_empty() {
-            jobs_page::set_result(&ui_sr.borrow().jobs, "Укажите расписание и образ", "");
+            jobs_page::set_result(&ui_sr.borrow().jobs, "Specify schedule and image", "");
             return;
         }
         let ui_c = ui_sr.clone();
         let ctx_c = ctx_sr.clone();
-        ask_confirm(&ui_sr, "Создать scheduled Job?", "Scheduled jobs могут быть платными.", move || {
+        ask_confirm(&ui_sr, "Create scheduled Job?", "Scheduled jobs may be billable.", move || {
             jobs_page::set_result(&ui_c.borrow().jobs, "scheduled run…", "");
             let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
             let fl = if flavor.is_empty() { None } else { Some(flavor.clone()) };
@@ -2203,7 +2203,7 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             }
             let ui_c = ui_a.clone();
             let ctx_c = ctx_a.clone();
-            let detail = format!("Удалить scheduled job {id}?");
+            let detail = format!("Delete scheduled job {id}?");
             let run = move || {
                 jobs_page::set_result(&ui_c.borrow().jobs, &format!("scheduled {action}…"), "");
                 let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
@@ -2215,7 +2215,7 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
                 });
             };
             if action == "delete" {
-                ask_confirm(&ui_a, "Удалить scheduled job?", &detail, run);
+                ask_confirm(&ui_a, "Delete scheduled job?", &detail, run);
             } else {
                 run();
             }
@@ -2286,12 +2286,12 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
             )
         };
         if d.1.is_empty() {
-            endpoints_page::set_result(&ui_dep.borrow().endpoints, "Укажите имя endpoint", "");
+            endpoints_page::set_result(&ui_dep.borrow().endpoints, "Specify endpoint name", "");
             return;
         }
         let ui_c = ui_dep.clone();
         let ctx_c = ctx_dep.clone();
-        ask_confirm(&ui_dep, "Задеплоить endpoint?", "Inference Endpoints — платный ресурс. Продолжить?", move || {
+        ask_confirm(&ui_dep, "Deploy endpoint?", "Inference Endpoints is a paid resource. Continue?", move || {
             endpoints_page::set_result(&ui_c.borrow().endpoints, "deploy…", "");
             let opt = |v: &str| if v.is_empty() { None } else { Some(v.to_string()) };
             let (ns, name, repo, fw, acc, isz, ityp, reg, ven, task, minr, maxr, stz, sm, th) = d.clone();
@@ -2333,7 +2333,7 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
         };
         let ui_c = ui_cd.clone();
         let ctx_c = ctx_cd.clone();
-        ask_confirm(&ui_cd, "Catalog deploy?", "Inference Endpoints — платный ресурс. Продолжить?", move || {
+        ask_confirm(&ui_cd, "Catalog deploy?", "Inference Endpoints is a paid resource. Continue?", move || {
             endpoints_page::set_result(&ui_c.borrow().endpoints, "catalog deploy…", "");
             let r = if repo.is_empty() { None } else { Some(repo.clone()) };
             let n = if name.is_empty() { None } else { Some(name.clone()) };
@@ -2371,12 +2371,12 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
             )
         };
         if d.1.is_empty() {
-            endpoints_page::set_result(&ui_ur.borrow().endpoints, "Укажите имя endpoint", "");
+            endpoints_page::set_result(&ui_ur.borrow().endpoints, "Specify endpoint name", "");
             return;
         }
         let ui_c = ui_ur.clone();
         let ctx_c = ctx_ur.clone();
-        ask_confirm(&ui_ur, "Обновить endpoint?", "Изменение платного ресурса. Продолжить?", move || {
+        ask_confirm(&ui_ur, "Update endpoint?", "Changing a paid resource. Continue?", move || {
             endpoints_page::set_result(&ui_c.borrow().endpoints, "update…", "");
             let opt = |v: &str| if v.is_empty() { None } else { Some(v.to_string()) };
             let (ns, name, repo, fw, acc, isz, ityp, reg, ven, task, minr, maxr, stz, sm, th) = d.clone();
@@ -2425,7 +2425,7 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
             }
             let ui_c = ui_a.clone();
             let ctx_c = ctx_a.clone();
-            let detail = format!("Удалить endpoint {name}?");
+            let detail = format!("Delete endpoint {name}?");
             let run = move || {
                 endpoints_page::set_result(&ui_c.borrow().endpoints, &format!("{action}…"), "");
                 let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
@@ -2437,7 +2437,7 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
                 });
             };
             if action == "delete" {
-                ask_confirm(&ui_a, "Удалить endpoint?", &detail, run);
+                ask_confirm(&ui_a, "Delete endpoint?", &detail, run);
             } else {
                 run();
             }
@@ -2501,9 +2501,9 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         }
         let ui_c = ui_del.clone();
         let ctx_c = ctx_del.clone();
-        let detail = format!("Удалить bucket {id}?");
+        let detail = format!("Delete bucket {id}?");
         let id_c = id.clone();
-        ask_confirm(&ui_del, "Удалить bucket?", &detail, move || {
+        ask_confirm(&ui_del, "Delete bucket?", &detail, move || {
             buckets_page::set_result(&ui_c.borrow().buckets, "delete…", "");
             run_misc_tool(&ctx_c, "buckets", move |c| {
                 c.bucket_delete(&id_c).map_err(|e| e.to_string())
@@ -2567,7 +2567,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         }
         let ui_c = ui_rm.clone();
         let ctx_c = ctx_rm.clone();
-        let detail = format!("Удалить файлы в {id}?");
+        let detail = format!("Delete files in {id}?");
         let run = move || {
             buckets_page::set_result(&ui_c.borrow().buckets, "rm…", "");
             let path = id.clone();
@@ -2578,7 +2578,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         if dry {
             run();
         } else {
-            ask_confirm(&ui_rm, "Удалить файлы bucket?", &detail, run);
+            ask_confirm(&ui_rm, "Delete bucket files?", &detail, run);
         }
     });
 
@@ -2606,12 +2606,12 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
             )
         };
         if src.is_empty() || dst.is_empty() {
-            buckets_page::set_result(&ui_sy.borrow().buckets, "Укажите source и dest", "");
+            buckets_page::set_result(&ui_sy.borrow().buckets, "Specify source and dest", "");
             return;
         }
         let ui_c = ui_sy.clone();
         let ctx_c = ctx_sy.clone();
-        let detail = format!("Синхронизировать {src} -> {dst}?");
+        let detail = format!("Sync {src} -> {dst}?");
         let run = move || {
             buckets_page::set_result(&ui_c.borrow().buckets, "sync…", "");
             let filter_o = if filter_from.is_empty() { None } else { Some(filter_from.clone()) };
@@ -2625,7 +2625,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         if dry {
             run();
         } else {
-            ask_confirm(&ui_sy, "Синхронизация", &detail, run);
+            ask_confirm(&ui_sy, "Sync", &detail, run);
         }
     });
 
@@ -2653,7 +2653,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
             )
         };
         if src.is_empty() || dst.is_empty() {
-            buckets_page::set_result(&ui_hs.borrow().buckets, "Укажите source и dest", "");
+            buckets_page::set_result(&ui_hs.borrow().buckets, "Specify source and dest", "");
             return;
         }
         let ui_c = ui_hs.clone();
@@ -2688,7 +2688,7 @@ fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
     let ui_v = ui.clone();
     let ctx_v = ctx.clone();
     ui.borrow().meta.version_btn.connect_clicked(move |_| {
-        meta_page::set_result(&ui_v.borrow().meta, "Версия…", "");
+        meta_page::set_result(&ui_v.borrow().meta, "Version…", "");
         run_misc_tool(&ctx_v, "meta", |c| c.version().map_err(|e| e.to_string()));
     });
 
@@ -2699,8 +2699,8 @@ fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         let ctx_c = ctx_u.clone();
         ask_confirm(
             &ui_u,
-            "Обновить CLI hf?",
-            "Будет выполнено hf update (сетевые изменения).",
+            "Update hf CLI?",
+            "Will run hf update (network changes).",
             move || {
                 meta_page::set_result(&ui_c.borrow().meta, "hf update…", "");
                 run_misc_tool(&ctx_c, "meta", |c| c.update_cli().map_err(|e| e.to_string()));
@@ -2794,9 +2794,9 @@ fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         }
         let ui_c = ui_ei.clone();
         let ctx_c = ctx_ei.clone();
-        let detail = format!("Установить расширение {repo}? Сторонний код CLI.");
+        let detail = format!("Install extension {repo}? Third-party CLI code.");
         let repo_c = repo.clone();
-        ask_confirm(&ui_ei, "Установить расширение?", &detail, move || {
+        ask_confirm(&ui_ei, "Install extension?", &detail, move || {
             meta_page::set_result(&ui_c.borrow().meta, "extensions install…", "");
             run_misc_tool(&ctx_c, "meta", move |c| {
                 c.extensions_install(&repo_c, false).map_err(|e| e.to_string())
@@ -2813,9 +2813,9 @@ fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         }
         let ui_c = ui_er.clone();
         let ctx_c = ctx_er.clone();
-        let detail = format!("Удалить расширение {name}?");
+        let detail = format!("Delete extension {name}?");
         let name_c = name.clone();
-        ask_confirm(&ui_er, "Удалить расширение?", &detail, move || {
+        ask_confirm(&ui_er, "Delete extension?", &detail, move || {
             meta_page::set_result(&ui_c.borrow().meta, "extensions remove…", "");
             run_misc_tool(&ctx_c, "meta", move |c| {
                 c.extensions_remove(&name_c).map_err(|e| e.to_string())
@@ -2863,7 +2863,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             )
         };
         if targets.is_empty() {
-            cache_page::set_result(&ui_r.borrow().cache, "Укажите targets для rm", "");
+            cache_page::set_result(&ui_r.borrow().cache, "Specify rm targets", "");
             return;
         }
         let ui_c = ui_r.clone();
@@ -2879,7 +2879,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         if dry {
             run();
         } else {
-            ask_confirm(&ui_r, "Удалить из кэша?", "Файлы будут удалены из HF-кэша.", run);
+            ask_confirm(&ui_r, "Delete from cache?", "Files will be removed from HF cache.", run);
         }
     });
 
@@ -2903,7 +2903,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         if dry {
             run();
         } else {
-            ask_confirm(&ui_p, "Очистить устаревшие файлы кэша?", "Будет выполнен hf cache prune.", run);
+            ask_confirm(&ui_p, "Prune outdated cache files?", "Will run hf cache prune.", run);
         }
     });
 
@@ -2930,7 +2930,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             )
         };
         if id.is_empty() {
-            cache_page::set_result(&ui_v.borrow().cache, "Укажите repo id для verify", "");
+            cache_page::set_result(&ui_v.borrow().cache, "Specify repo id for verify", "");
             return;
         }
         cache_page::set_result(&ui_v.borrow().cache, "cache verify…", "");
@@ -2966,7 +2966,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             )
         };
         if token.is_empty() {
-            cache_page::set_result(&ui_lo.borrow().cache, "Введите HF token", "");
+            cache_page::set_result(&ui_lo.borrow().cache, "Enter HF token", "");
             return;
         }
         ui_lo.borrow().cache.token.set_text("");
@@ -2999,7 +2999,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             )
         };
         if name.is_empty() {
-            cache_page::set_result(&ui_as.borrow().cache, "Укажите token name", "");
+            cache_page::set_result(&ui_as.borrow().cache, "Specify token name", "");
             return;
         }
         cache_page::set_result(&ui_as.borrow().cache, "auth switch…", "");
@@ -3020,7 +3020,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
     let ui_at = ui.clone();
     let ctx_at = ctx.clone();
     ui.borrow().cache.auth_token_btn.connect_clicked(move |_| {
-        cache_page::set_result(&ui_at.borrow().cache, "Токен показан (не передавайте третьим лицам)", "");
+        cache_page::set_result(&ui_at.borrow().cache, "Token shown (do not share with third parties)", "");
         run_misc_tool(&ctx_at, "cache", |c| {
             c.auth_token().map_err(|e| e.to_string())
         });
@@ -3106,10 +3106,10 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         }
         let ui_c = ui_mv.clone();
         let ctx_c = ctx_mv.clone();
-        let detail = format!("Переместить {id} -> {to}?");
+        let detail = format!("Move {id} -> {to}?");
         let id_c = id.clone();
         let to_c = to.clone();
-        ask_confirm(&ui_mv, "Переместить репозиторий?", &detail, move || {
+        ask_confirm(&ui_mv, "Move repository?", &detail, move || {
             repos_page::set_result(&ui_c.borrow().repos, "move…", "");
             run_misc_tool(&ctx_c, "repos", move |c| {
                 c.repos_move(&id_c, &to_c, kind).map_err(|e| e.to_string())
@@ -3126,9 +3126,9 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         }
         let ui_c = ui_del.clone();
         let ctx_c = ctx_del.clone();
-        let detail = format!("Удалить репозиторий {id} ({})?", kind.as_str());
+        let detail = format!("Delete repository {id} ({})?", kind.as_str());
         let id_c = id.clone();
-        ask_confirm(&ui_del, "Удалить репозиторий?", &detail, move || {
+        ask_confirm(&ui_del, "Delete repository?", &detail, move || {
             repos_page::set_result(&ui_c.borrow().repos, "delete…", "");
             run_misc_tool(&ctx_c, "repos", move |c| {
                 c.repos_delete(&id_c, kind).map_err(|e| e.to_string())
@@ -3181,9 +3181,9 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         }
         let ui_c = ui_df.clone();
         let ctx_c = ctx_df.clone();
-        let detail = format!("Удалить файлы по шаблонам из {id}?");
+        let detail = format!("Delete files matching patterns from {id}?");
         let id_c = id.clone();
-        ask_confirm(&ui_df, "Удалить файлы?", &detail, move || {
+        ask_confirm(&ui_df, "Delete files?", &detail, move || {
             repos_page::set_result(&ui_c.borrow().repos, "delete-files…", "");
             let rev = if revision.is_empty() { None } else { Some(revision.clone()) };
             let m = if msg.is_empty() { None } else { Some(msg.clone()) };
@@ -3231,8 +3231,8 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         }
         let ui_c = ui_bd.clone();
         let ctx_c = ctx_bd.clone();
-        let detail = format!("Удалить ветку {branch} в {id}?");
-        ask_confirm(&ui_bd, "Удалить ветку?", &detail, move || {
+        let detail = format!("Delete branch {branch} in {id}?");
+        ask_confirm(&ui_bd, "Delete branch?", &detail, move || {
             repos_page::set_result(&ui_c.borrow().repos, "branch delete…", "");
             let id_c = id.clone();
             let branch_c = branch.clone();
@@ -3271,8 +3271,8 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         }
         let ui_c = ui_td.clone();
         let ctx_c = ctx_td.clone();
-        let detail = format!("Удалить тег {tag} в {id}?");
-        ask_confirm(&ui_td, "Удалить тег?", &detail, move || {
+        let detail = format!("Delete tag {tag} in {id}?");
+        ask_confirm(&ui_td, "Delete tag?", &detail, move || {
             repos_page::set_result(&ui_c.borrow().repos, "tag delete…", "");
             let id_c = id.clone();
             let tag_c = tag.clone();
@@ -3346,7 +3346,7 @@ fn show_local_files_window(parent: &adw::ApplicationWindow, repo_id: &str, path:
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let total: u64 = files.iter().map(|f| f.1).sum();
     let mut text = format!(
-        "Каталог: {path}\nФайлов: {}, суммарный размер: {}\n\n",
+        "Directory: {path}\nFiles: {}, total size: {}\n\n",
         files.len(),
         catalog_page::format_size(total)
     );
@@ -3359,10 +3359,10 @@ fn show_local_files_window(parent: &adw::ApplicationWindow, repo_id: &str, path:
         ));
     }
     if files.is_empty() {
-        text.push_str("Файлов не найдено\n");
+        text.push_str("No files found\n");
     }
     let window = gtk4::Window::builder()
-        .title(format!("Файлы: {repo_id}"))
+        .title(format!("Files: {repo_id}"))
         .transient_for(parent)
         .default_width(760)
         .default_height(520)
@@ -3460,7 +3460,7 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     {
         let w = ui.borrow();
         w.search.spinner.start();
-        w.search.status.set_text("Поиск…");
+        w.search.status.set_text("Searching…");
         search_page::clear_list(&w.search);
     }
 
@@ -3505,8 +3505,8 @@ fn start_download_flow(
         let window = ui.borrow().window.clone();
         show_info_dialog(
             &window,
-            "Загрузка уже выполняется",
-            &format!("Модель «{repo_id}» уже загружается или стоит в очереди."),
+            "Download already running",
+            &format!("Model {repo_id} is already downloading or queued."),
         );
         return;
     }
@@ -3610,9 +3610,9 @@ fn enqueue_download_opts(
             stack.set_visible_child_name("downloads");
         }
         Err(e) => {
-            log::op("DOWNLOAD", &format!("не удалось поставить задачу: {repo_id} — {e}"));
+            log::op("DOWNLOAD", &format!("failed to queue task: {repo_id} — {e}"));
             let window = ui.borrow().window.clone();
-            show_info_dialog(&window, "Не удалось начать загрузку", &e);
+            show_info_dialog(&window, "Failed to start download", &e);
         }
     }
 }
@@ -3636,13 +3636,13 @@ fn show_existing_model_dialog(
     let window = ui.borrow().window.clone();
     let repo_id = model.repo_id.clone();
     let detail = format!(
-        "Путь: {}\n\nДокачать/перекачать в этот каталог или выбрать другой подкаталог?",
+        "Path: {}\n\nResume/re-download into this folder or choose another subdirectory?",
         model.path.display()
     );
     let dialog = gtk4::AlertDialog::builder()
-        .message(format!("Модель «{repo_id}» уже есть локально"))
+        .message(format!("Model {repo_id} already exists locally"))
         .detail(detail)
-        .buttons(["Отмена", "Другой каталог", "Скачать сюда"])
+        .buttons(["Cancel", "Another folder", "Download here"])
         .cancel_button(0)
         .default_button(2)
         .build();
@@ -3700,7 +3700,7 @@ fn show_existing_model_dialog(
                 }
                 Err(e) => {
                     let window_c = ui_c.borrow().window.clone();
-                    show_info_dialog(&window_c, "Не удалось начать загрузку", &e);
+                    show_info_dialog(&window_c, "Failed to start download", &e);
                 }
             }
         }
@@ -3741,7 +3741,7 @@ fn load_repo_page(
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(ctx);
     let id = repo_id.to_string();
-    log::op("REPO", &format!("запрос: {id} ({})", repo_type.as_str()));
+    log::op("REPO", &format!("request: {id} ({})", repo_type.as_str()));
     std::thread::spawn(move || {
         let result = match client.repo_info(repo_type, &id) {
             Ok(info) => match client.list_repo_files_for(repo_type, &id, None) {
@@ -3763,11 +3763,11 @@ fn handle_ui_event(
 ) {
     match ev {
         UiEvent::HfStatusDetected(s) => {
-            log::op("DETECT", &format!("результат: {s:?}"));
+            log::op("DETECT", &format!("result: {s:?}"));
             ctx.borrow_mut().state.hf_status = s;
         }
         UiEvent::AuthChanged(s) => {
-            log::op("DETECT", &format!("авторизация: {s:?}"));
+            log::op("DETECT", &format!("auth: {s:?}"));
             ctx.borrow_mut().state.auth = s;
         }
         UiEvent::SearchDone(token, result) => {
@@ -3790,8 +3790,8 @@ fn handle_ui_event(
             }
             match &result {
                 Ok(models) => {
-                    log::op("SEARCH", &format!("результатов: {}", models.len()));
-                    let status = format!("Найдено: {}", models.len());
+                    log::op("SEARCH", &format!("results: {}", models.len()));
+                    let status = format!("Found: {}", models.len());
                     let ctx_c = ctx.clone();
                     let stack_c = stack.clone();
                     let ui_c = ui.clone();
@@ -3825,11 +3825,11 @@ fn handle_ui_event(
                     );
                 }
                 Err(e) => {
-                    log::op("SEARCH", &format!("ошибка: {e}"));
+                    log::op("SEARCH", &format!("error: {e}"));
                     {
                         let w = ui.borrow();
                         search_page::clear_list(&w.search);
-                        w.search.status.set_text(&format!("Ошибка: {e}"));
+                        w.search.status.set_text(&format!("Error: {e}"));
                     }
                 }
             }
@@ -3840,7 +3840,7 @@ fn handle_ui_event(
                     log::op(
                         "CATALOG",
                         &format!(
-                            "{} моделей, {} подкаталогов",
+                            "{} models, {} subdirectories",
                             scan.models.len(),
                             scan.subdirs.len()
                         ),
@@ -3860,11 +3860,11 @@ fn handle_ui_event(
                     spawn_partial_scan(ctx.clone());
                 }
                 Err(e) => {
-                    log::op("CATALOG", &format!("ошибка: {e}"));
+                    log::op("CATALOG", &format!("error: {e}"));
                     // Не терять последний известный список — просто показать ошибку;
                     // строки списка остаются как были.
                     let w = ui.borrow();
-                    w.catalog.status.set_text(&format!("Ошибка: {e}"));
+                    w.catalog.status.set_text(&format!("Error: {e}"));
                 }
             }
         }
@@ -3873,19 +3873,19 @@ fn handle_ui_event(
             spawn_catalog_refresh(ctx.clone());
         }
         UiEvent::PartialFound(items) => {
-            log::op("DOWNLOAD", &format!("недокачанных моделей: {}", items.len()));
+            log::op("DOWNLOAD", &format!("incomplete models: {}", items.len()));
             ctx.borrow_mut().download_manager.set_paused(items);
             ui.borrow_mut().downloads_dirty = true;
         }
         UiEvent::ReadmeLoaded(repo_id, result) => match result {
             Ok(md) => {
-                log::op("README", &format!("показан: {repo_id} ({} символов)", md.len()));
+                log::op("README", &format!("shown: {repo_id} ({} chars)", md.len()));
                 let blocks = crate::md::parse(&md, &repo_id);
-                log::op("README", &format!("блоков: {} ({repo_id})", blocks.len()));
+                log::op("README", &format!("blocks: {} ({repo_id})", blocks.len()));
                 readme_view::set_markdown(&repo_id, &blocks);
             }
             Err(e) => {
-                log::op("README", &format!("ошибка: {repo_id} — {e}"));
+                log::op("README", &format!("error: {repo_id} — {e}"));
                 readme_view::set_error(&repo_id, &e);
             }
         },
@@ -3903,14 +3903,14 @@ fn handle_ui_event(
                 Ok((info, files)) => {
                     log::op(
                         "REPO",
-                        &format!("загружен: {repo_id} ({} файлов)", files.len()),
+                        &format!("loaded: {repo_id} ({} files)", files.len()),
                     );
                     let w = ui.borrow();
                     let kind = *w.repo_current_type.borrow();
                     repo_page::show_repo(&w.repo, kind, &info, &files);
                 }
                 Err(e) => {
-                    log::op("REPO", &format!("ошибка: {repo_id} — {e}"));
+                    log::op("REPO", &format!("error: {repo_id} — {e}"));
                     let w = ui.borrow();
                     repo_page::set_error(&w.repo, &e);
                 }
@@ -3919,28 +3919,28 @@ fn handle_ui_event(
         UiEvent::DatasetToolDone(result) => {
             let w = ui.borrow();
             match result {
-                Ok(text) => datasets_page::set_result(&w.datasets, "Готово", &text),
+                Ok(text) => datasets_page::set_result(&w.datasets, "Done", &text),
                 Err(e) => {
-                    log::op("DATASET", &format!("ошибка: {e}"));
-                    datasets_page::set_result(&w.datasets, "Ошибка", &e);
+                    log::op("DATASET", &format!("error: {e}"));
+                    datasets_page::set_result(&w.datasets, "Error", &e);
                 }
             }
         }
         UiEvent::SpacesToolDone(result) => {
             let w = ui.borrow();
             match result {
-                Ok(text) => spaces_page::set_result(&w.spaces, "Готово", &text),
+                Ok(text) => spaces_page::set_result(&w.spaces, "Done", &text),
                 Err(e) => {
-                    log::op("SPACE", &format!("ошибка: {e}"));
-                    spaces_page::set_result(&w.spaces, "Ошибка", &e);
+                    log::op("SPACE", &format!("error: {e}"));
+                    spaces_page::set_result(&w.spaces, "Error", &e);
                 }
             }
         }
         UiEvent::MiscToolDone(tag, result) => {
             let w = ui.borrow();
             let (ok, err) = match &result {
-                Ok(text) => ("Готово".to_string(), text.clone()),
-                Err(e) => ("Ошибка".to_string(), e.clone()),
+                Ok(text) => ("Done".to_string(), text.clone()),
+                Err(e) => ("Error".to_string(), e.clone()),
             };
             match tag.as_str() {
                 "discussions" => repo_page::set_disc_result(&w.repo, &err),
@@ -3962,7 +3962,7 @@ fn handle_ui_event(
                 readme_view::set_markdown(&key, &blocks);
             }
             Err(e) => {
-                log::op("PAPER", &format!("ошибка чтения: {e}"));
+                log::op("PAPER", &format!("read error: {e}"));
                 readme_view::set_error(&key, &e);
             }
         },
@@ -3981,7 +3981,7 @@ fn handle_auth_required(
     detail: &str,
     options: DownloadOptions,
 ) {
-    log::op("TOKEN", &format!("требуется токен: {repo_id}"));
+    log::op("TOKEN", &format!("token required: {repo_id}"));
     let has_token = ctx.borrow().state.hf_token.is_some();
     // Remember the task (with its destination folder) for retry after saving token.
     {
@@ -3998,16 +3998,16 @@ fn handle_auth_required(
     let window = ui.borrow().window.clone();
     let body = if has_token {
         format!(
-            "Загрузка «{repo_id}»: сохранённый токен не дал доступа к репозиторию.\n\nВведите новый токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
+            "Download {repo_id}: the saved token did not grant access to the repository.\n\nEnter a new token — it will be saved and used for downloads.\n\n{detail}"
         )
     } else {
         format!(
-            "Загрузка «{repo_id}» требует токен доступа к Hugging Face Hub.\n\nВведите токен — он будет сохранён и использоваться для загрузок.\n\n{detail}"
+            "Download {repo_id} requires a Hugging Face Hub access token.\n\nEnter a token — it will be saved and used for downloads.\n\n{detail}"
         )
     };
     let ctx_c = ctx.clone();
     let ui_c = ui.clone();
-    token_dialog::show(&window, "Требуется токен Hugging Face", &body, move |token| {
+    token_dialog::show(&window, "Hugging Face token required", &body, move |token| {
         apply_token(&ctx_c, &ui_c, token);
     });
 }
@@ -4019,7 +4019,7 @@ fn apply_token(
     ui: &Rc<std::cell::RefCell<Ui>>,
     token: &str,
 ) {
-    log::op("TOKEN", "токен сохранён и применён");
+    log::op("TOKEN", "token saved and applied");
     let _ = Secrets::save_hf_token(&Secrets::secrets_path(), Some(token));
     let tasks = {
         let mut c = ctx.borrow_mut();
@@ -4034,7 +4034,7 @@ fn apply_token(
             .download_manager
             .add_with_dest_opts(repo_id.clone(), dest_subdir.clone(), options)
         {
-            log::op("DOWNLOAD", &format!("повтор после токена не удался: {repo_id} — {e}"));
+            log::op("DOWNLOAD", &format!("retry after token failed: {repo_id} — {e}"));
         }
     }
     ui.borrow_mut().downloads_dirty = true;
@@ -4045,7 +4045,7 @@ fn apply_token(
 
 /// Очистить сохранённый токен и перестать передавать HF_TOKEN в hf.
 fn clear_token(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>) {
-    log::op("TOKEN", "токен очищен");
+    log::op("TOKEN", "token cleared");
     let _ = Secrets::save_hf_token(&Secrets::secrets_path(), None);
     {
         let mut c = ctx.borrow_mut();
@@ -4057,7 +4057,7 @@ fn clear_token(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<
     {
         let w = ui.borrow();
         w.settings.token_entry.set_text("");
-        settings_page::update_token(&w.settings, false, Some("Токен удалён"));
+        settings_page::update_token(&w.settings, false, Some("Token deleted"));
     }
     status_bar::refresh(&ctx.borrow(), &ui.borrow().status_labels);
     spawn_hf_detection(ctx.clone());
@@ -4221,25 +4221,25 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
 
     let total = all.len();
     let status = if total == 0 && folders.is_empty() && models.is_empty() {
-        "Каталог пуст".to_string()
+        "Catalog is empty".to_string()
     } else if folders.is_empty() && models.is_empty() {
         if filter.is_empty() {
-            "В этой папке пусто".to_string()
+            "This folder is empty".to_string()
         } else {
-            "Ничего не найдено".to_string()
+            "Nothing found".to_string()
         }
     } else {
         format!(
-            "Папок: {} • моделей: {} (всего локально: {})",
+            "Folders: {} • models: {} (local total: {})",
             folders.len(),
             models.len(),
             total
         )
     };
     let breadcrumb = if current.is_empty() {
-        "Каталог".to_string()
+        "Catalog".to_string()
     } else {
-        format!("Каталог / {}", current.replace('/', " / "))
+        format!("Catalog / {}", current.replace('/', " / "))
     };
     w.catalog.breadcrumb.set_text(&breadcrumb);
     w.catalog.back_btn.set_sensitive(!current.is_empty());
@@ -4295,7 +4295,7 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
             {
                 let w = ui_v.borrow();
                 w.stack.set_visible_child_name("cache");
-                cache_page::set_result(&w.cache, "Проверка целостности…", "");
+                cache_page::set_result(&w.cache, "Verifying integrity…", "");
             }
             run_misc_tool(&ctx_v, "cache", move |c| {
                 c.cache_verify(&repo_id, kind, None, None, Some(&path), false, false)
@@ -4333,7 +4333,7 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
         )
     };
     let status = format!(
-        "Активных: {} • В очереди: {} • На паузе: {} • Завершено: {}",
+        "Active: {} • Queued: {} • Paused: {} • Completed: {}",
         running, queued, paused, history_len
     );
     let ctx_t = ctx.clone();
@@ -4363,22 +4363,22 @@ fn render_downloads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::Ref
 fn confirm_delete_cache(ctx: &Rc<std::cell::RefCell<AppCtx>>, window: &adw::ApplicationWindow, repo_id: &str) {
     let repo = repo_id.to_string();
     let dialog = gtk4::AlertDialog::builder()
-        .message(format!("Удалить «{repo}»?"))
-        .detail("Файлы будут удалены из каталога хранения. Операцию нельзя отменить.")
-        .buttons(["Отмена", "Удалить"])
+        .message(format!("Delete {repo}?"))
+        .detail("Files will be removed from the storage catalog. This cannot be undone.")
+        .buttons(["Cancel", "Delete"])
         .cancel_button(0)
         .default_button(1)
         .build();
     let ctx_c = ctx.clone();
-    log::op("DELETE", &format!("диалог подтверждения: {repo}"));
+    log::op("DELETE", &format!("confirmation dialog: {repo}"));
     dialog.choose(Some(window), None::<&gtk4::gio::Cancellable>, move |result| {
         match result {
             Ok(1) => {
-                log::op("DELETE", &format!("подтверждено: {repo}"));
+                log::op("DELETE", &format!("confirmed: {repo}"));
                 spawn_cache_rm(ctx_c, repo);
             }
-            Ok(_) => log::op("DELETE", &format!("отменено пользователем: {repo}")),
-            Err(e) => log::op("DELETE", &format!("диалог отменён: {e}")),
+            Ok(_) => log::op("DELETE", &format!("cancelled by user: {repo}")),
+            Err(e) => log::op("DELETE", &format!("dialog cancelled: {e}")),
         }
     });
 }
@@ -4416,11 +4416,11 @@ fn on_toggle_clicked(
         Some(crate::downloads::TaskStatus::Running)
         | Some(crate::downloads::TaskStatus::Queued) => {
             let ok = ctx.borrow_mut().download_manager.pause(task_id);
-            log::op("DOWNLOAD", &format!("пауза: {task_id} — {ok}"));
+            log::op("DOWNLOAD", &format!("pause: {task_id} — {ok}"));
         }
         Some(crate::downloads::TaskStatus::Paused) => {
             let ok = ctx.borrow_mut().download_manager.resume_paused(task_id);
-            log::op("DOWNLOAD", &format!("запуск из паузы: {task_id} — {ok}"));
+            log::op("DOWNLOAD", &format!("resume from pause: {task_id} — {ok}"));
         }
         Some(_) => {
             // Completed/failed/cancelled: remove row and re-queue at the same path.
@@ -4443,9 +4443,9 @@ fn on_toggle_clicked(
                 match result {
                     Ok(_) => log::op(
                         "DOWNLOAD",
-                        &format!("перезапуск: {repo} (строка убрана: {removed})"),
+                        &format!("restart: {repo} (row removed: {removed})"),
                     ),
-                    Err(e) => log::op("DOWNLOAD", &format!("перезапуск не удался: {repo} — {e}")),
+                    Err(e) => log::op("DOWNLOAD", &format!("restart failed: {repo} — {e}")),
                 }
             }
         }
@@ -4471,27 +4471,27 @@ fn confirm_delete_download(
         return;
     };
     let dialog = gtk4::AlertDialog::builder()
-        .message(format!("Удалить модель «{repo}»?"))
-        .detail("Модель будет удалена из каталога хранения и из списка загрузок. Операцию нельзя отменить.")
-        .buttons(["Отмена", "Удалить"])
+        .message(format!("Delete model {repo}?"))
+        .detail("Model will be deleted from storage catalog and download list. This cannot be undone.")
+        .buttons(["Cancel", "Delete"])
         .cancel_button(0)
         .default_button(1)
         .build();
     let ctx_c = ctx.clone();
     let ui_c = ui.clone();
     let repo_c = repo.clone();
-    log::op("DELETE", &format!("диалог удаления из загрузок: {repo}"));
+    log::op("DELETE", &format!("delete-from-downloads dialog: {repo}"));
     dialog.choose(Some(window), None::<&gtk4::gio::Cancellable>, move |result| {
         match result {
             Ok(1) => {
-                log::op("DELETE", &format!("подтверждено удаление модели: {repo_c}"));
+                log::op("DELETE", &format!("model deletion confirmed: {repo_c}"));
                 ctx_c.borrow_mut().download_manager.remove_repo_tasks(&repo_c);
                 ui_c.borrow_mut().downloads_dirty = true;
                 render_downloads(&ctx_c, &ui_c);
                 spawn_delete_model(ctx_c, repo_c);
             }
-            Ok(_) => log::op("DELETE", &format!("отменено пользователем: {repo_c}")),
-            Err(e) => log::op("DELETE", &format!("диалог отменён: {e}")),
+            Ok(_) => log::op("DELETE", &format!("cancelled by user: {repo_c}")),
+            Err(e) => log::op("DELETE", &format!("dialog cancelled: {e}")),
         }
     });
 }
@@ -4500,15 +4500,15 @@ fn confirm_delete_download(
 fn spawn_delete_model(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("DELETE", &format!("удаление модели: {repo_id}"));
+    log::op("DELETE", &format!("deleting model: {repo_id}"));
     std::thread::spawn(move || {
         let root = client.storage_root();
         match crate::storage::delete(&root, &repo_id) {
-            Ok(()) => log::op("DELETE", &format!("удалено: {repo_id}")),
+            Ok(()) => log::op("DELETE", &format!("deleted: {repo_id}")),
             Err(e) => {
                 // Каталога может не быть (загрузка не успела создать файлы) —
                 // это не ошибка: строка загрузки всё равно убирается.
-                log::op("DELETE", &format!("каталог модели не удалён: {repo_id} — {e}"));
+                log::op("DELETE", &format!("model directory not removed: {repo_id} — {e}"));
             }
         }
         let _ = evt_tx.send(UiEvent::CacheRerender);
@@ -4529,7 +4529,7 @@ fn client_for(ctx: &Rc<std::cell::RefCell<AppCtx>>) -> HfClient {
 fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("DETECT", "проверка hf");
+    log::op("DETECT", "checking hf");
     std::thread::spawn(move || {
         let status = match client.version() {
             Ok(v) => {
@@ -4573,7 +4573,7 @@ fn spawn_readme_kind(
     readme_view::show_loading(window, &repo_id);
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("README", &format!("запрос: {repo_id} ({})", repo_type.as_str()));
+    log::op("README", &format!("request: {repo_id} ({})", repo_type.as_str()));
     std::thread::spawn(move || {
         let result = client
             .fetch_readme_for(repo_type, &repo_id)
@@ -4601,7 +4601,7 @@ fn spawn_partial_scan(ctx: Rc<std::cell::RefCell<AppCtx>>) {
             log::op(
                 "DOWNLOAD",
                 &format!(
-                    "недокачано: {} ({} байт, {} файл(ов), прогресс {:?})",
+                    "incomplete: {} ({} bytes, {} file(s), progress {:?})",
                     p.repo_id, p.downloaded_bytes, p.incomplete_files, pct
                 ),
             );
@@ -4620,7 +4620,7 @@ fn spawn_partial_scan(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("CATALOG", "запрошен");
+    log::op("CATALOG", "requested");
     std::thread::spawn(move || {
         let root = client.storage_root();
         let result = crate::storage::scan_catalog(&root).map_err(|e| e.to_string());
@@ -4632,17 +4632,17 @@ fn spawn_catalog_refresh(ctx: Rc<std::cell::RefCell<AppCtx>>) {
 fn spawn_cache_rm(ctx: Rc<std::cell::RefCell<AppCtx>>, repo_id: String) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("DELETE", &format!("удаление: {repo_id}"));
+    log::op("DELETE", &format!("deleting: {repo_id}"));
     std::thread::spawn(move || {
         let root = client.storage_root();
         match crate::storage::delete(&root, &repo_id) {
             Ok(()) => {
-                log::op("DELETE", &format!("удалено: {repo_id}"));
+                log::op("DELETE", &format!("deleted: {repo_id}"));
                 let _ = evt_tx.send(UiEvent::CacheRerender);
             }
             Err(e) => {
-                log::op("DELETE", &format!("ошибка: {repo_id} — {e}"));
-                let _ = evt_tx.send(UiEvent::CacheListDone(Err(format!("ошибка удаления: {e}"))));
+                log::op("DELETE", &format!("error: {repo_id} — {e}"));
+                let _ = evt_tx.send(UiEvent::CacheListDone(Err(format!("delete error: {e}"))));
             }
         }
     });
@@ -4662,7 +4662,7 @@ fn apply_config(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
 
 /// Установить каталог по выбору пользователя, с валидацией.
 fn apply_cache_dir(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>, path: PathBuf) {
-    log::op("CONFIG", &format!("выбран каталог кэша: {}", path.display()));
+    log::op("CONFIG", &format!("cache directory selected: {}", path.display()));
     match config::validate_cache_dir(&path) {
         Ok(()) => {
             let mut cfg = ctx.borrow().state.config.clone();
@@ -4677,10 +4677,10 @@ fn apply_cache_dir(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<
         }
         Err(e) => {
             // Не менять каталог — показать ошибку валидации
-            log::op("CONFIG", &format!("недействителен каталог кэша: {e}"));
+            log::op("CONFIG", &format!("invalid cache directory: {e}"));
             let w = ui.borrow();
             w.settings.dir_entry.set_text(&path.to_string_lossy());
-            w.settings.dir_info.set_text(&format!("Каталог недействителен: {e}"));
+            w.settings.dir_info.set_text(&format!("Invalid directory: {e}"));
         }
     }
 }

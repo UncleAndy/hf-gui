@@ -69,7 +69,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
     let spinner = gtk4::Spinner::new();
     spinner.set_size_request(32, 32);
     spinner.start();
-    let loading_label = gtk4::Label::new(Some("Загрузка README…"));
+    let loading_label = gtk4::Label::new(Some("Loading README…"));
     loading_label.add_css_class("dim-label");
     loading.append(&spinner);
     loading.append(&loading_label);
@@ -88,7 +88,7 @@ pub fn show_loading(parent: &adw::ApplicationWindow, repo_id: &str) {
 
     let error_page = adw::StatusPage::builder()
         .icon_name("dialog-error-symbolic")
-        .title("README недоступен")
+        .title("README unavailable")
         .build();
     error_page.set_vexpand(true);
     stack.add_named(&error_page, Some("error"));
@@ -477,11 +477,11 @@ fn quote_widget(
 
 fn alert_title(alert: Alert) -> &'static str {
     match alert {
-        Alert::Note => "Примечание",
-        Alert::Tip => "Совет",
-        Alert::Important => "Важно",
-        Alert::Warning => "Внимание",
-        Alert::Caution => "Осторожно",
+        Alert::Note => "Note",
+        Alert::Tip => "Tip",
+        Alert::Important => "Important",
+        Alert::Warning => "Attention",
+        Alert::Caution => "Caution",
     }
 }
 
@@ -594,7 +594,7 @@ fn inline_markup(runs: &[Inline]) -> String {
             )),
             Inline::Image { alt, url } => {
                 let alt = if alt.trim().is_empty() {
-                    "картинка"
+                    "image"
                 } else {
                     alt.trim()
                 };
@@ -707,7 +707,7 @@ fn image_widget(
     stack.set_halign(gtk4::Align::Start);
 
     let alt = if alt.trim().is_empty() {
-        "картинка"
+        "image"
     } else {
         alt.trim()
     };
@@ -791,7 +791,7 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>, ctx: &Im
                 Err(err) => {
                     crate::log::op(
                         "README",
-                        &format!("картинка не декодирована {}: {err}", msg.url),
+                        &format!("image not decoded {}: {err}", msg.url),
                     );
                 }
             }
@@ -813,7 +813,7 @@ fn apply_image(msg: ImageMsg, slots: &RefCell<HashMap<u64, ImageSlot>>, ctx: &Im
             show_texture(slot, texture.upcast_ref(), ctx);
         }
         Err(err) => {
-            crate::log::op("README", &format!("картинка не загружена {}: {err}", msg.url));
+            crate::log::op("README", &format!("image not loaded {}: {err}", msg.url));
         }
     }
 }
@@ -854,10 +854,10 @@ fn show_texture(slot: &ImageSlot, texture: &gtk4::gdk::Texture, ctx: &ImageCtx) 
     crate::log::op(
         "README",
         &format!(
-            "картинка {}x{} — {}",
+            "image {}x{} — {}",
             texture.width(),
             texture.height(),
-            if large { "по ширине текста" } else { "натурально" }
+            if large { "fit to text width" } else { "natural size" }
         ),
     );
 }
@@ -906,7 +906,7 @@ fn place_small(slot: &ImageSlot) {
 
 fn fetch_image(url: &str) -> Result<ImageData, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("не http(s)-URL".to_string());
+        return Err("not an http(s) URL".to_string());
     }
     let response = ureq::get(url)
         .timeout(Duration::from_secs(20))
@@ -946,7 +946,7 @@ fn rasterize_svg(data: &[u8]) -> Result<ImageData, String> {
     let size = tree.size();
     let width = size.width().ceil().max(1.0) as u32;
     let height = size.height().ceil().max(1.0) as u32;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("пустой SVG")?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("empty SVG")?;
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::identity(),

@@ -36,7 +36,7 @@ pub fn build() -> (Box, CollectionsWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Коллекции"));
+    let heading = Label::new(Some("Collections"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
@@ -44,11 +44,11 @@ pub fn build() -> (Box, CollectionsWidgets) {
     // List filters
     let row1 = Box::new(Orientation::Horizontal, 8);
     let owner = Entry::new();
-    owner.set_placeholder_text(Some("owner (необязательно)"));
+    owner.set_placeholder_text(Some("owner (optional)"));
     owner.set_hexpand(true);
     row1.append(&owner);
     let sort = ComboBoxText::new();
-    sort.append(Some(""), "Без сортировки");
+    sort.append(Some(""), "No sorting");
     sort.append(Some("lastModified"), "lastModified");
     sort.append(Some("trending"), "trending");
     sort.append(Some("upvotes"), "upvotes");
@@ -61,7 +61,7 @@ pub fn build() -> (Box, CollectionsWidgets) {
     );
     row1.append(&limit);
     let list_btn = Button::new();
-    list_btn.set_label("Список");
+    list_btn.set_label("List");
     row1.append(&list_btn);
     root.append(&row1);
 
@@ -72,11 +72,11 @@ pub fn build() -> (Box, CollectionsWidgets) {
     slug.set_hexpand(true);
     row2.append(&slug);
     let title = Entry::new();
-    title.set_placeholder_text(Some("название"));
+    title.set_placeholder_text(Some("title"));
     title.set_hexpand(true);
     row2.append(&title);
     let description = Entry::new();
-    description.set_placeholder_text(Some("описание"));
+    description.set_placeholder_text(Some("description"));
     description.set_hexpand(true);
     row2.append(&description);
     let private_check = CheckButton::with_label("private");
@@ -84,16 +84,16 @@ pub fn build() -> (Box, CollectionsWidgets) {
     root.append(&row2);
     let row2b = Box::new(Orientation::Horizontal, 8);
     let info_btn = Button::new();
-    info_btn.set_label("Инфо");
+    info_btn.set_label("Info");
     row2b.append(&info_btn);
     let create_btn = Button::new();
-    create_btn.set_label("Создать");
+    create_btn.set_label("Create");
     row2b.append(&create_btn);
     let update_btn = Button::new();
-    update_btn.set_label("Обновить");
+    update_btn.set_label("Refresh");
     row2b.append(&update_btn);
     let delete_btn = Button::new();
-    delete_btn.set_label("Удалить");
+    delete_btn.set_label("Delete");
     delete_btn.add_css_class("destructive-action");
     row2b.append(&delete_btn);
     root.append(&row2b);
@@ -125,13 +125,13 @@ pub fn build() -> (Box, CollectionsWidgets) {
     position.set_width_chars(8);
     row3b.append(&position);
     let add_item_btn = Button::new();
-    add_item_btn.set_label("Добавить item");
+    add_item_btn.set_label("Add item");
     row3b.append(&add_item_btn);
     let update_item_btn = Button::new();
-    update_item_btn.set_label("Обновить item");
+    update_item_btn.set_label("Update item");
     row3b.append(&update_item_btn);
     let delete_item_btn = Button::new();
-    delete_item_btn.set_label("Удалить item");
+    delete_item_btn.set_label("Delete item");
     delete_item_btn.add_css_class("destructive-action");
     row3b.append(&delete_item_btn);
     root.append(&row3b);

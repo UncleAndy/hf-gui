@@ -42,14 +42,14 @@ pub fn build() -> (Box, CacheWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Кэш HF и авторизация"));
+    let heading = Label::new(Some("HF Cache & Auth"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let cache_dir = Entry::new();
-    cache_dir.set_placeholder_text(Some("cache-dir (необязательно)"));
+    cache_dir.set_placeholder_text(Some("cache-dir (optional)"));
     cache_dir.set_hexpand(true);
     row1.append(&cache_dir);
     let filter = Entry::new();
@@ -75,7 +75,7 @@ pub fn build() -> (Box, CacheWidgets) {
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let targets = Entry::new();
-    targets.set_placeholder_text(Some("targets для rm (через запятую)"));
+    targets.set_placeholder_text(Some("rm targets (comma-separated)"));
     targets.set_hexpand(true);
     row2.append(&targets);
     let dry_run = CheckButton::with_label("dry-run");
@@ -127,7 +127,7 @@ pub fn build() -> (Box, CacheWidgets) {
     token_name.set_placeholder_text(Some("token name"));
     row4.append(&token_name);
     let token = Entry::new();
-    token.set_placeholder_text(Some("HF token (для login)"));
+    token.set_placeholder_text(Some("HF token (for login)"));
     token.set_visibility(false);
     token.set_input_purpose(gtk4::InputPurpose::Password);
     token.set_hexpand(true);
@@ -154,7 +154,7 @@ pub fn build() -> (Box, CacheWidgets) {
     auth_whoami_btn.set_label("whoami");
     row4b.append(&auth_whoami_btn);
     let auth_token_btn = Button::new();
-    auth_token_btn.set_label("Показать токен");
+    auth_token_btn.set_label("Show token");
     row4b.append(&auth_token_btn);
     root.append(&row4b);
 

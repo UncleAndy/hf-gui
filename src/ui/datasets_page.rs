@@ -23,14 +23,14 @@ pub fn build() -> (Box, DatasetsWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Датасеты"));
+    let heading = Label::new(Some("Datasets"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let id = Entry::new();
-    id.set_placeholder_text(Some("ID датасета: user/name"));
+    id.set_placeholder_text(Some("Dataset ID: user/name"));
     id.set_hexpand(true);
     row1.append(&id);
     let leaderboard_limit = SpinButton::new(
@@ -38,7 +38,7 @@ pub fn build() -> (Box, DatasetsWidgets) {
         1.0,
         0,
     );
-    leaderboard_limit.set_tooltip_text(Some("Лимит leaderboard"));
+    leaderboard_limit.set_tooltip_text(Some("Leaderboard limit"));
     row1.append(&leaderboard_limit);
     let leaderboard_btn = Button::new();
     leaderboard_btn.set_label("Leaderboard");
@@ -47,10 +47,10 @@ pub fn build() -> (Box, DatasetsWidgets) {
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let subset = Entry::new();
-    subset.set_placeholder_text(Some("subset (необязательно)"));
+    subset.set_placeholder_text(Some("subset (optional)"));
     row2.append(&subset);
     let split = Entry::new();
-    split.set_placeholder_text(Some("split (необязательно)"));
+    split.set_placeholder_text(Some("split (optional)"));
     row2.append(&split);
     let parquet_btn = Button::new();
     parquet_btn.set_label("Parquet URL");
@@ -63,7 +63,7 @@ pub fn build() -> (Box, DatasetsWidgets) {
     sql.set_hexpand(true);
     row3.append(&sql);
     let sql_btn = Button::new();
-    sql_btn.set_label("Выполнить SQL");
+    sql_btn.set_label("Run SQL");
     row3.append(&sql_btn);
     root.append(&row3);
 

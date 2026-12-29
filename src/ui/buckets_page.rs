@@ -43,7 +43,7 @@ pub fn build() -> (Box, BucketsWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Бакеты и синхронизация"));
+    let heading = Label::new(Some("Buckets & sync"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);

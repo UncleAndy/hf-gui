@@ -27,28 +27,28 @@ pub fn build() -> (Box, PapersWidgets) {
     root.set_margin_start(8);
     root.set_margin_end(8);
 
-    let heading = Label::new(Some("Статьи"));
+    let heading = Label::new(Some("Papers"));
     heading.set_halign(gtk4::Align::Start);
     heading.add_css_class("title-3");
     root.append(&heading);
 
     let row1 = Box::new(Orientation::Horizontal, 8);
     let query = Entry::new();
-    query.set_placeholder_text(Some("Поисковый запрос по статьям"));
+    query.set_placeholder_text(Some("Paper search query"));
     query.set_hexpand(true);
     row1.append(&query);
     let search_btn = Button::new();
-    search_btn.set_label("Найти");
+    search_btn.set_label("Search");
     row1.append(&search_btn);
     let paper_id = Entry::new();
-    paper_id.set_placeholder_text(Some("arXiv id, например 2502.08025"));
+    paper_id.set_placeholder_text(Some("arXiv id, e.g. 2502.08025"));
     paper_id.set_width_chars(20);
     row1.append(&paper_id);
     let info_btn = Button::new();
-    info_btn.set_label("Инфо");
+    info_btn.set_label("Info");
     row1.append(&info_btn);
     let read_btn = Button::new();
-    read_btn.set_label("Читать");
+    read_btn.set_label("Read");
     row1.append(&read_btn);
     root.append(&row1);
 
@@ -66,7 +66,7 @@ pub fn build() -> (Box, PapersWidgets) {
     submitter.set_placeholder_text(Some("submitter"));
     row2.append(&submitter);
     let sort = ComboBoxText::new();
-    sort.append(Some(""), "Без сортировки");
+    sort.append(Some(""), "No sorting");
     sort.append(Some("publishedAt"), "publishedAt");
     sort.append(Some("trending"), "trending");
     sort.set_active_id(Some(""));
@@ -78,7 +78,7 @@ pub fn build() -> (Box, PapersWidgets) {
     );
     row2.append(&limit);
     let list_btn = Button::new();
-    list_btn.set_label("Список");
+    list_btn.set_label("List");
     row2.append(&list_btn);
     root.append(&row2);
 
