@@ -25,3 +25,5 @@ pub fn on_double_click<W: IsA<gtk4::Widget>, F: Fn() + 'static>(widget: &W, acti
     });
     widget.add_controller(gesture);
 }
+pub mod datasets_page;
+pub mod spaces_page;

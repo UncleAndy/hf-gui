@@ -34,6 +34,46 @@ pub struct ModelInfo {
     pub safetensors: Option<serde_json::Value>,
     #[serde(default)]
     pub config: Option<serde_json::Value>,
+    #[serde(default)]
+    pub runtime: Option<serde_json::Value>,
+    #[serde(default)]
+    pub sdk: Option<String>,
+}
+
+/// Hub repository kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepoType {
+    Model,
+    Dataset,
+    Space,
+}
+
+impl RepoType {
+    /// Value for `--type` / sidecar `repo_type`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepoType::Model => "model",
+            RepoType::Dataset => "dataset",
+            RepoType::Space => "space",
+        }
+    }
+
+    /// CLI command group name.
+    pub fn plural(self) -> &'static str {
+        match self {
+            RepoType::Model => "models",
+            RepoType::Dataset => "datasets",
+            RepoType::Space => "spaces",
+        }
+    }
+
+    pub fn from_id(id: &str) -> RepoType {
+        match id {
+            "dataset" => RepoType::Dataset,
+            "space" => RepoType::Space,
+            _ => RepoType::Model,
+        }
+    }
 }
 
 impl ModelInfo {

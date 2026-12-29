@@ -694,7 +694,12 @@ fn prepare_target_start(task: &DownloadTask) -> Result<(), String> {
     });
     meta.schema = storage::META_SCHEMA;
     meta.repo_id = task.repo_id.clone();
-    meta.repo_type = storage::DEFAULT_REPO_TYPE.to_string();
+    let repo_type = task.options.repo_type.trim();
+    meta.repo_type = if repo_type.is_empty() {
+        storage::DEFAULT_REPO_TYPE.to_string()
+    } else {
+        repo_type.to_string()
+    };
     meta.dest_subdir = task.dest_subdir.clone();
     meta.started_at = Some(meta.started_at.unwrap_or_else(now_unix_secs));
     meta.completed_at = None;

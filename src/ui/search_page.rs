@@ -6,9 +6,11 @@ use gtk4::{Box, Button, ComboBoxText, Entry, Label, ListBox, Orientation, Spinne
 /// Widgets of the search page.
 pub struct SearchWidgets {
     pub entry: Entry,
+    pub repo_type: ComboBoxText,
     pub author: Entry,
     pub tags: Entry,
     pub num_params: Entry,
+    pub sdk: Entry,
     pub sort: ComboBoxText,
     pub spinner: Spinner,
     pub list: ListBox,
@@ -36,6 +38,12 @@ pub fn build() -> (Box, SearchWidgets) {
     root.append(&search_row);
 
     let filter_row = Box::new(Orientation::Horizontal, 8);
+    let repo_type = ComboBoxText::new();
+    repo_type.append(Some("model"), "Модели");
+    repo_type.append(Some("dataset"), "Датасеты");
+    repo_type.append(Some("space"), "Пространства");
+    repo_type.set_active_id(Some("model"));
+    filter_row.append(&repo_type);
     let author = Entry::new();
     author.set_placeholder_text(Some("Автор (org)"));
     author.set_width_chars(14);
@@ -48,6 +56,10 @@ pub fn build() -> (Box, SearchWidgets) {
     num_params.set_placeholder_text(Some("Параметры: min:6B,max:128B"));
     num_params.set_width_chars(20);
     filter_row.append(&num_params);
+    let sdk = Entry::new();
+    sdk.set_placeholder_text(Some("SDK (space)"));
+    sdk.set_width_chars(10);
+    filter_row.append(&sdk);
     let sort = ComboBoxText::new();
     sort.append(Some("__default__"), "Без сортировки");
     sort.append(Some("downloads"), "По скачиваниям");
@@ -83,9 +95,11 @@ pub fn build() -> (Box, SearchWidgets) {
         root,
         SearchWidgets {
             entry,
+            repo_type,
             author,
             tags,
             num_params,
+            sdk,
             sort,
             spinner,
             list,

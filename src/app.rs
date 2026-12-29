@@ -17,7 +17,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::cli::hf::{DownloadOptions, HfClient, HfError};
-use crate::cli::models::SearchFilters;
+use crate::cli::models::{RepoType, SearchFilters};
 use crate::config::{self, Config, Secrets};
 use crate::downloads::{DownloadManager, DownloadTask, ManagerEvent, PausedTask};
 use crate::storage::LocalModel;
@@ -25,7 +25,7 @@ use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, subdir_dialog, token_dialog, uploads_page};
+use crate::ui::{catalog_page, datasets_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -36,9 +36,13 @@ struct Ui {
     settings: settings_page::SettingsWidgets,
     repo: repo_page::RepoWidgets,
     uploads: uploads_page::UploadsWidgets,
+    datasets: datasets_page::DatasetsWidgets,
+    spaces: spaces_page::SpacesWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
+    repo_current_type: Rc<std::cell::RefCell<RepoType>>,
     repo_return_page: Rc<std::cell::RefCell<String>>,
+    search_kind: Rc<std::cell::RefCell<RepoType>>,
     status_labels: Rc<std::cell::RefCell<status_bar::Labels>>,
     /// Посеты поиска — не нужны, результаты рисуются сразу.
     /// Записи кэша (по последнему полученному списку).
@@ -133,6 +137,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (settings_root, settings_w) = settings_page::build();
     let (repo_root, repo_w) = repo_page::build();
     let (uploads_root, uploads_w) = uploads_page::build();
+    let (datasets_root, datasets_w) = datasets_page::build();
+    let (spaces_root, spaces_w) = spaces_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
@@ -140,6 +146,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     stack.add_named(&settings_root, Some("settings"));
     stack.add_named(&repo_root, Some("repo"));
     stack.add_named(&uploads_root, Some("uploads"));
+    stack.add_named(&datasets_root, Some("datasets"));
+    stack.add_named(&spaces_root, Some("spaces"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -173,9 +181,13 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         settings: settings_w,
         repo: repo_w,
         uploads: uploads_w,
+        datasets: datasets_w,
+        spaces: spaces_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
+        repo_current_type: Rc::new(std::cell::RefCell::new(RepoType::Model)),
         repo_return_page: Rc::new(std::cell::RefCell::new(String::new())),
+        search_kind: Rc::new(std::cell::RefCell::new(RepoType::Model)),
         status_labels: status_labels.clone(),
         catalog_entries: std::cell::RefCell::new(Vec::new()),
         catalog_subdirs: std::cell::RefCell::new(Vec::new()),
@@ -195,6 +207,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_settings(&ui.clone(), &ctx.clone());
     wire_repo(&ui.clone(), &ctx.clone());
     wire_uploads(&ui.clone(), &ctx.clone());
+    wire_datasets(&ui.clone(), &ctx.clone());
+    wire_spaces(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -233,6 +247,7 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
             "uploads" => {
                 render_uploads(&ctx_c, &ui_c);
             }
+            "datasets" | "spaces" => {}
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
             }
@@ -470,24 +485,30 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         if repo.is_empty() {
             return;
         }
+        let kind = { *ui_r.borrow().repo_current_type.borrow() };
         {
             let w = ui_r.borrow();
-            repo_page::show_loading(&w.repo, &repo);
+            repo_page::show_loading(&w.repo, kind, &repo);
         }
-        load_repo_page(&ctx_r, &repo);
+        load_repo_page(&ctx_r, kind, &repo);
     });
 
     // Open README window.
     let ui_m = ui.clone();
     let ctx_m = ctx.clone();
     ui.borrow().repo.readme_btn.connect_clicked(move |_| {
-        let (repo_rc, window) = {
+        let (repo_rc, window, kind_rc) = {
             let w = ui_m.borrow();
-            (w.repo_current.clone(), w.window.clone())
+            (
+                w.repo_current.clone(),
+                w.window.clone(),
+                w.repo_current_type.clone(),
+            )
         };
         let repo = repo_rc.borrow().clone();
+        let kind = *kind_rc.borrow();
         if !repo.is_empty() {
-            spawn_readme(ctx_m.clone(), &window, repo);
+            spawn_readme_kind(ctx_m.clone(), &window, kind, repo);
         }
     });
 
@@ -495,16 +516,18 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
     let ui_d = ui.clone();
     let ctx_d = ctx.clone();
     ui.borrow().repo.files_download_btn.connect_clicked(move |_| {
-        let (repo_rc, files, window, stack) = {
+        let (repo_rc, files, window, stack, kind_rc) = {
             let w = ui_d.borrow();
             (
                 w.repo_current.clone(),
                 repo_page::selected_files(&w.repo),
                 w.window.clone(),
                 w.stack.clone(),
+                w.repo_current_type.clone(),
             )
         };
         let repo = repo_rc.borrow().clone();
+        let kind = *kind_rc.borrow();
         if repo.is_empty() {
             return;
         }
@@ -517,6 +540,7 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
             return;
         }
         let opts = DownloadOptions {
+            repo_type: kind.as_str().to_string(),
             include: files,
             ..DownloadOptions::default()
         };
@@ -713,13 +737,502 @@ fn render_uploads(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCe
     });
 }
 
+/// Datasets tools page handlers.
+fn wire_datasets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().datasets.leaderboard_btn.connect_clicked(move |_| {
+        let (id, limit) = {
+            let w = ui_l.borrow();
+            (
+                w.datasets.id.text().trim().to_string(),
+                w.datasets.leaderboard_limit.value().round() as u32,
+            )
+        };
+        if id.is_empty() {
+            ui_l.borrow()
+                .datasets
+                .status
+                .set_text("Укажите ID датасета");
+            return;
+        }
+        ui_l.borrow()
+            .datasets
+            .status
+            .set_text("Leaderboard: запрос…");
+        run_dataset_tool(&ctx_l, move |c| {
+            c.datasets_leaderboard(&id, limit)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_p = ui.clone();
+    let ctx_p = ctx.clone();
+    ui.borrow().datasets.parquet_btn.connect_clicked(move |_| {
+        let (id, subset, split) = {
+            let w = ui_p.borrow();
+            (
+                w.datasets.id.text().trim().to_string(),
+                w.datasets.subset.text().trim().to_string(),
+                w.datasets.split.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() {
+            ui_p.borrow()
+                .datasets
+                .status
+                .set_text("Укажите ID датасета");
+            return;
+        }
+        ui_p.borrow().datasets.status.set_text("Parquet: запрос…");
+        let subset_opt = if subset.is_empty() { None } else { Some(subset) };
+        let split_opt = if split.is_empty() { None } else { Some(split) };
+        run_dataset_tool(&ctx_p, move |c| {
+            c.datasets_parquet(&id, subset_opt.as_deref(), split_opt.as_deref())
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_s = ui.clone();
+    let ctx_s = ctx.clone();
+    ui.borrow().datasets.sql_btn.connect_clicked(move |_| {
+        let sql = { ui_s.borrow().datasets.sql.text().trim().to_string() };
+        if sql.is_empty() {
+            ui_s.borrow()
+                .datasets
+                .status
+                .set_text("Введите SQL-запрос");
+            return;
+        }
+        ui_s.borrow().datasets.status.set_text("SQL: выполнение…");
+        run_dataset_tool(&ctx_s, move |c| {
+            c.datasets_sql(&sql).map_err(|e| e.to_string())
+        });
+    });
+}
+
+fn json_pretty(v: serde_json::Value) -> String {
+    serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())
+}
+
+fn run_dataset_tool<F>(ctx: &Rc<std::cell::RefCell<AppCtx>>, f: F)
+where
+    F: FnOnce(&HfClient) -> Result<String, String> + Send + 'static,
+{
+    let client = client_for(ctx);
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let res = f(&client);
+        match &res {
+            Ok(out) => log::op("DATASET", &format!("ok ({} симв.)", out.len())),
+            Err(e) => log::op("DATASET", &format!("ошибка: {e}")),
+        }
+        let _ = evt_tx.send(UiEvent::DatasetToolDone(res));
+    });
+}
+
+fn run_space_tool<F>(ctx: &Rc<std::cell::RefCell<AppCtx>>, f: F)
+where
+    F: FnOnce(&HfClient) -> Result<String, String> + Send + 'static,
+{
+    let client = client_for(ctx);
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let res = f(&client);
+        match &res {
+            Ok(out) => log::op("SPACE", &format!("ok ({} симв.)", out.len())),
+            Err(e) => log::op("SPACE", &format!("ошибка: {e}")),
+        }
+        let _ = evt_tx.send(UiEvent::SpacesToolDone(res));
+    });
+}
+
+fn ask_confirm<F>(ui: &Rc<std::cell::RefCell<Ui>>, title: &str, detail: &str, on_yes: F)
+where
+    F: FnOnce() + 'static,
+{
+    let window = ui.borrow().window.clone();
+    let dialog = gtk4::AlertDialog::builder()
+        .message(title)
+        .detail(detail)
+        .buttons(["Отмена", "Да"])
+        .cancel_button(0)
+        .default_button(1)
+        .build();
+    dialog.choose(Some(&window), None::<&gio::Cancellable>, move |res| {
+        if let Ok(1) = res {
+            on_yes();
+        }
+    });
+}
+
+/// Spaces tools page handlers.
+fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // Logs
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().spaces.logs_btn.connect_clicked(move |_| {
+        let (id, build, tail) = {
+            let w = ui_l.borrow();
+            let tail_n = w.spaces.tail_spin.value().round() as u32;
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces.build_check.is_active(),
+                if tail_n > 0 { Some(tail_n) } else { None },
+            )
+        };
+        if id.is_empty() {
+            ui_l.borrow().spaces.status.set_text("Укажите ID пространства");
+            return;
+        }
+        ui_l.borrow().spaces.status.set_text("Логи: загрузка…");
+        run_space_tool(&ctx_l, move |c| {
+            c.space_logs(&id, build, tail).map_err(|e| e.to_string())
+        });
+    });
+
+    // Pause / restart / factory reboot / dev-mode stop
+    let ui_p = ui.clone();
+    let ctx_p = ctx.clone();
+    ui.borrow().spaces.pause_btn.connect_clicked(move |_| {
+        let id = { ui_p.borrow().spaces.id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_p.clone();
+        let ctx_c = ctx_p.clone();
+        let detail = id.clone();
+        ask_confirm(&ui_p, "Приостановить Space?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Пауза…");
+            run_space_tool(&ctx_c, move |c| c.space_pause(&id).map_err(|e| e.to_string()));
+        });
+    });
+
+    let ui_r = ui.clone();
+    let ctx_r = ctx.clone();
+    ui.borrow().spaces.restart_btn.connect_clicked(move |_| {
+        let id = { ui_r.borrow().spaces.id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_r.clone();
+        let ctx_c = ctx_r.clone();
+        let detail = id.clone();
+        ask_confirm(&ui_r, "Перезапустить Space?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Перезапуск…");
+            run_space_tool(&ctx_c, move |c| {
+                c.space_restart(&id, false).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_f = ui.clone();
+    let ctx_f = ctx.clone();
+    ui.borrow()
+        .spaces
+        .factory_restart_btn
+        .connect_clicked(move |_| {
+            let id = { ui_f.borrow().spaces.id.text().trim().to_string() };
+            if id.is_empty() {
+                return;
+            }
+            let ui_c = ui_f.clone();
+            let ctx_c = ctx_f.clone();
+            ask_confirm(
+                &ui_f,
+                "Перезапустить с пересборкой?",
+                "Space будет пересобран с нуля.",
+                move || {
+                    ui_c.borrow().spaces.status.set_text("Пересборка…");
+                    run_space_tool(&ctx_c, move |c| {
+                        c.space_restart(&id, true).map_err(|e| e.to_string())
+                    });
+                },
+            );
+        });
+
+    let ui_d = ui.clone();
+    let ctx_d = ctx.clone();
+    ui.borrow().spaces.dev_stop_btn.connect_clicked(move |_| {
+        let id = { ui_d.borrow().spaces.id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_d.clone();
+        let ctx_c = ctx_d.clone();
+        let detail = id.clone();
+        ask_confirm(&ui_d, "Остановить dev-mode?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Остановка dev-mode…");
+            run_space_tool(&ctx_c, move |c| {
+                c.space_dev_mode(&id, true).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    // Hardware list
+    let ui_h = ui.clone();
+    let ctx_h = ctx.clone();
+    ui.borrow().spaces.hardware_btn.connect_clicked(move |_| {
+        log::op("SPACE", "spaces hardware: запрос");
+        run_space_tool(&ctx_h, |c| c.spaces_hardware().map_err(|e| e.to_string()));
+        let _ = &ui_h;
+    });
+
+    // Settings: sleep-time + hardware
+    let ui_ss = ui.clone();
+    let ctx_ss = ctx.clone();
+    ui.borrow().spaces.settings_btn.connect_clicked(move |_| {
+        let (id, sleep_raw, hw) = {
+            let w = ui_ss.borrow();
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces.sleep_entry.text().trim().to_string(),
+                w.spaces.hardware_entry.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        if sleep_raw.is_empty() && hw.is_empty() {
+            ui_ss
+                .borrow()
+                .spaces
+                .status
+                .set_text("Укажите sleep-time и/или hardware");
+            return;
+        }
+        let sleep = if sleep_raw.is_empty() {
+            None
+        } else {
+            match sleep_raw.parse::<u32>() {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    ui_ss
+                        .borrow()
+                        .spaces
+                        .status
+                        .set_text("sleep-time должен быть числом");
+                    return;
+                }
+            }
+        };
+        let hw_opt = if hw.is_empty() { None } else { Some(hw) };
+        ui_ss.borrow().spaces.status.set_text("Настройки: применяем…");
+        run_space_tool(&ctx_ss, move |c| {
+            c.space_settings(&id, sleep, hw_opt.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Hot reload: file picker + run
+    {
+        let window = ui.borrow().window.clone();
+        let dialog = gtk4::FileDialog::new();
+        let entry = ui.borrow().spaces.reload_local.clone();
+        ui.borrow().spaces.reload_pick_btn.connect_clicked(move |_| {
+            let entry_c = entry.clone();
+            dialog.open(Some(&window), None::<&gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        entry_c.set_text(&path.to_string_lossy());
+                    }
+                }
+            });
+        });
+    }
+    let ui_hr = ui.clone();
+    let ctx_hr = ctx.clone();
+    ui.borrow().spaces.reload_btn.connect_clicked(move |_| {
+        let (id, remote, local) = {
+            let w = ui_hr.borrow();
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces.reload_remote.text().trim().to_string(),
+                w.spaces.reload_local.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() || local.is_empty() {
+            ui_hr
+                .borrow()
+                .spaces
+                .status
+                .set_text("Укажите ID пространства и локальный файл");
+            return;
+        }
+        let remote_opt = if remote.is_empty() { None } else { Some(remote) };
+        ui_hr.borrow().spaces.status.set_text("Hot reload…");
+        let local_path = PathBuf::from(local);
+        run_space_tool(&ctx_hr, move |c| {
+            c.space_hot_reload(&id, remote_opt.as_deref(), &local_path)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Credentials kind changes visibility
+    {
+        let value = ui.borrow().spaces.cred_value.clone();
+        ui.borrow().spaces.cred_kind.connect_changed(move |combo| {
+            let secret = combo.active_id().map(|s| s.to_string()).as_deref() == Some("secret");
+            value.set_visibility(!secret);
+            value.set_input_purpose(if secret {
+                gtk4::InputPurpose::Password
+            } else {
+                gtk4::InputPurpose::FreeForm
+            });
+        });
+    }
+
+    // Credentials add
+    let ui_ca = ui.clone();
+    let ctx_ca = ctx.clone();
+    ui.borrow().spaces.cred_add_btn.connect_clicked(move |_| {
+        let (id, kind, key, value) = {
+            let w = ui_ca.borrow();
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces
+                    .cred_kind
+                    .active_id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "secret".into()),
+                w.spaces.cred_key.text().trim().to_string(),
+                w.spaces.cred_value.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        if kind == "volume" {
+            if value.is_empty() {
+                ui_ca
+                    .borrow()
+                    .spaces
+                    .status
+                    .set_text("Укажите volume spec в поле значения");
+                return;
+            }
+            ui_ca.borrow().spaces.status.set_text("Volumes set…");
+            let specs = vec![value];
+            run_space_tool(&ctx_ca, move |c| {
+                c.space_volumes_set(&id, &specs).map_err(|e| e.to_string())
+            });
+            return;
+        }
+        if key.is_empty() {
+            ui_ca.borrow().spaces.status.set_text("Укажите KEY");
+            return;
+        }
+        let pair = format!("{key}={value}");
+        ui_ca.borrow().spaces.status.set_text("Сохранение…");
+        if kind == "variable" {
+            run_space_tool(&ctx_ca, move |c| {
+                c.space_variables_add(&id, &[pair]).map_err(|e| e.to_string())
+            });
+        } else {
+            run_space_tool(&ctx_ca, move |c| {
+                c.space_secrets_add(&id, &[pair]).map_err(|e| e.to_string())
+            });
+        }
+    });
+
+    // Credentials delete
+    let ui_cd = ui.clone();
+    let ctx_cd = ctx.clone();
+    ui.borrow().spaces.cred_delete_btn.connect_clicked(move |_| {
+        let (id, kind, key) = {
+            let w = ui_cd.borrow();
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces
+                    .cred_kind
+                    .active_id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "secret".into()),
+                w.spaces.cred_key.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        if kind != "volume" && key.is_empty() {
+            ui_cd.borrow().spaces.status.set_text("Укажите KEY");
+            return;
+        }
+        let ui_c = ui_cd.clone();
+        let ctx_c = ctx_cd.clone();
+        let detail = if kind == "volume" {
+            "Удалить все volumes у Space?".to_string()
+        } else {
+            format!("Удалить {kind} «{key}» у {id}?")
+        };
+        ask_confirm(&ui_cd, "Удалить?", &detail, move || {
+            ui_c.borrow().spaces.status.set_text("Удаление…");
+            if kind == "volume" {
+                run_space_tool(&ctx_c, move |c| {
+                    c.space_volumes_delete(&id).map_err(|e| e.to_string())
+                });
+            } else if kind == "variable" {
+                run_space_tool(&ctx_c, move |c| {
+                    c.space_variables_delete(&id, &key).map_err(|e| e.to_string())
+                });
+            } else {
+                run_space_tool(&ctx_c, move |c| {
+                    c.space_secrets_delete(&id, &key).map_err(|e| e.to_string())
+                });
+            }
+        });
+    });
+
+    // Credentials list
+    let ui_cl = ui.clone();
+    let ctx_cl = ctx.clone();
+    ui.borrow().spaces.cred_list_btn.connect_clicked(move |_| {
+        let (id, kind) = {
+            let w = ui_cl.borrow();
+            (
+                w.spaces.id.text().trim().to_string(),
+                w.spaces
+                    .cred_kind
+                    .active_id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "secret".into()),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        ui_cl.borrow().spaces.status.set_text("Список…");
+        match kind.as_str() {
+            "variable" => run_space_tool(&ctx_cl, move |c| {
+                c.space_variables_list(&id).map_err(|e| e.to_string())
+            }),
+            "volume" => run_space_tool(&ctx_cl, move |c| {
+                c.space_volumes_list(&id).map_err(|e| e.to_string())
+            }),
+            _ => run_space_tool(&ctx_cl, move |c| {
+                c.space_secrets_list(&id).map_err(|e| e.to_string())
+            }),
+        };
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
 fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, stack: &Stack) {
-    let (query, filters) = {
+    let (query, filters, kind, sdk) = {
         let w = ui.borrow();
         let query = w.search.entry.text().trim().to_string();
+        let kind = RepoType::from_id(
+            w.search
+                .repo_type
+                .active_id()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "model".into())
+                .as_str(),
+        );
         let author = w.search.author.text().trim().to_string();
         let tags: Vec<String> = w
             .search
@@ -729,7 +1242,12 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .collect();
-        let num_parameters = w.search.num_params.text().trim().to_string();
+        let num_parameters = if kind == RepoType::Model {
+            w.search.num_params.text().trim().to_string()
+        } else {
+            String::new()
+        };
+        let sdk = w.search.sdk.text().trim().to_string();
         let sort_id = w
             .search
             .sort
@@ -749,17 +1267,19 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
             sort,
             limit: 20,
         };
-        (query, filters)
+        (query, filters, kind, sdk)
     };
-    if filters.query.is_empty()
-        && filters.author.is_empty()
-        && filters.tags.is_empty()
-        && filters.num_parameters.is_empty()
-        && filters.sort.is_none()
-    {
+    let has_filters = !filters.query.is_empty()
+        || !filters.author.is_empty()
+        || !filters.tags.is_empty()
+        || !filters.num_parameters.is_empty()
+        || !sdk.is_empty()
+        || filters.sort.is_some();
+    if !has_filters {
         return;
     }
-    log::op("SEARCH", &format!("filters: {filters:?}"));
+    log::op("SEARCH", &format!("kind={:?} filters: {filters:?}", kind));
+    *ui.borrow().search_kind.borrow_mut() = kind;
     if !query.is_empty() {
         let mut cfg = ctx.borrow().state.config.clone();
         cfg.last_search_query = Some(query);
@@ -784,8 +1304,18 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(ctx);
     std::thread::spawn(move || {
-        let result = client.search_models_filtered(&filters, Some(cancel));
-        let _ = evt_tx.send(UiEvent::SearchDone(token, result.map_err(|e| e.to_string())));
+        let result = if kind == RepoType::Space && !filters.query.is_empty() {
+            let tag = filters.tags.first().map(|s| s.as_str());
+            let sdk_opt = if sdk.is_empty() { None } else { Some(sdk.as_str()) };
+            client
+                .spaces_search(&filters.query, tag, sdk_opt, filters.limit)
+                .map_err(|e| e.to_string())
+        } else {
+            client
+                .search_repos_filtered(kind, &filters, Some(cancel))
+                .map_err(|e| e.to_string())
+        };
+        let _ = evt_tx.send(UiEvent::SearchDone(token, result));
     });
     stack.set_visible_child_name("search");
 }
@@ -993,7 +1523,12 @@ fn show_existing_model_dialog(
 }
 
 /// Open the repository detail page and load info/files in the background.
-fn open_repo_page(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui>>, repo_id: &str) {
+fn open_repo_page(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    ui: &Rc<std::cell::RefCell<Ui>>,
+    repo_type: RepoType,
+    repo_id: &str,
+) {
     let stack = { ui.borrow().stack.clone() };
     let visible = stack
         .visible_child_name()
@@ -1003,22 +1538,27 @@ fn open_repo_page(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCe
         *ui.borrow().repo_return_page.borrow_mut() = visible;
     }
     *ui.borrow().repo_current.borrow_mut() = repo_id.to_string();
+    *ui.borrow().repo_current_type.borrow_mut() = repo_type;
     {
         let w = ui.borrow();
-        repo_page::show_loading(&w.repo, repo_id);
+        repo_page::show_loading(&w.repo, repo_type, repo_id);
     }
     stack.set_visible_child_name("repo");
-    load_repo_page(ctx, repo_id);
+    load_repo_page(ctx, repo_type, repo_id);
 }
 
-fn load_repo_page(ctx: &Rc<std::cell::RefCell<AppCtx>>, repo_id: &str) {
+fn load_repo_page(
+    ctx: &Rc<std::cell::RefCell<AppCtx>>,
+    repo_type: RepoType,
+    repo_id: &str,
+) {
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(ctx);
     let id = repo_id.to_string();
-    log::op("REPO", &format!("запрос: {id}"));
+    log::op("REPO", &format!("запрос: {id} ({})", repo_type.as_str()));
     std::thread::spawn(move || {
-        let result = match client.model_info(&id) {
-            Ok(info) => match client.list_repo_files(&id, None) {
+        let result = match client.repo_info(repo_type, &id) {
+            Ok(info) => match client.list_repo_files_for(repo_type, &id, None) {
                 Ok(files) => Ok((info, files)),
                 Err(e) => Err(e.to_string()),
             },
@@ -1073,6 +1613,7 @@ fn handle_ui_event(
                     let window_o = ui.borrow().window.clone();
                     let ctx_d = ctx.clone();
                     let ui_d = ui.clone();
+                    let kind = { *ui.borrow().search_kind.borrow() };
                     search_page::render_results(
                         &ui.borrow().search,
                         &status,
@@ -1081,10 +1622,15 @@ fn handle_ui_event(
                             on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
                         },
                         move |repo_id| {
-                            spawn_readme(ctx_o.clone(), &window_o, repo_id.to_string());
+                            spawn_readme_kind(
+                                ctx_o.clone(),
+                                &window_o,
+                                kind,
+                                repo_id.to_string(),
+                            );
                         },
                         move |repo_id| {
-                            open_repo_page(&ctx_d, &ui_d, repo_id);
+                            open_repo_page(&ctx_d, &ui_d, kind, repo_id);
                         },
                     );
                 }
@@ -1170,12 +1716,33 @@ fn handle_ui_event(
                         &format!("загружен: {repo_id} ({} файлов)", files.len()),
                     );
                     let w = ui.borrow();
-                    repo_page::show_repo(&w.repo, &info, &files);
+                    let kind = *w.repo_current_type.borrow();
+                    repo_page::show_repo(&w.repo, kind, &info, &files);
                 }
                 Err(e) => {
                     log::op("REPO", &format!("ошибка: {repo_id} — {e}"));
                     let w = ui.borrow();
                     repo_page::set_error(&w.repo, &e);
+                }
+            }
+        }
+        UiEvent::DatasetToolDone(result) => {
+            let w = ui.borrow();
+            match result {
+                Ok(text) => datasets_page::set_result(&w.datasets, "Готово", &text),
+                Err(e) => {
+                    log::op("DATASET", &format!("ошибка: {e}"));
+                    datasets_page::set_result(&w.datasets, "Ошибка", &e);
+                }
+            }
+        }
+        UiEvent::SpacesToolDone(result) => {
+            let w = ui.borrow();
+            match result {
+                Ok(text) => spaces_page::set_result(&w.spaces, "Готово", &text),
+                Err(e) => {
+                    log::op("SPACE", &format!("ошибка: {e}"));
+                    spaces_page::set_result(&w.spaces, "Ошибка", &e);
                 }
             }
         }
@@ -1477,7 +2044,7 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
         &models,
         on_folder,
         move |id: &str| {
-            open_repo_page(&ctx_d, &ui_d, id);
+            open_repo_page(&ctx_d, &ui_d, RepoType::Model, id);
         },
         move |id: &str| {
             confirm_delete_cache(&ctx_c, &window, id);
@@ -1732,18 +2299,29 @@ fn spawn_hf_detection(ctx: Rc<std::cell::RefCell<AppCtx>>) {
     });
 }
 
-/// Открыть окно README сразу и загрузить текст в фоне.
+/// Open the README window immediately and load its text in the background.
 fn spawn_readme(
     ctx: Rc<std::cell::RefCell<AppCtx>>,
     window: &adw::ApplicationWindow,
     repo_id: String,
 ) {
+    spawn_readme_kind(ctx, window, RepoType::Model, repo_id);
+}
+
+fn spawn_readme_kind(
+    ctx: Rc<std::cell::RefCell<AppCtx>>,
+    window: &adw::ApplicationWindow,
+    repo_type: RepoType,
+    repo_id: String,
+) {
     readme_view::show_loading(window, &repo_id);
     let evt_tx = ctx.borrow().evt_tx.clone();
     let client = client_for(&ctx);
-    log::op("README", &format!("запрос: {repo_id}"));
+    log::op("README", &format!("запрос: {repo_id} ({})", repo_type.as_str()));
     std::thread::spawn(move || {
-        let result = client.fetch_readme(&repo_id).map_err(|e| e.to_string());
+        let result = client
+            .fetch_readme_for(repo_type, &repo_id)
+            .map_err(|e| e.to_string());
         let _ = evt_tx.send(UiEvent::ReadmeLoaded(repo_id, result));
     });
 }

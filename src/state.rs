@@ -103,6 +103,10 @@ pub enum UiEvent {
         String,
         Result<(crate::cli::models::ModelInfo, Vec<crate::cli::models::RepoFile>), String>,
     ),
+    /// Result of a datasets tool command (leaderboard/parquet/sql).
+    DatasetToolDone(Result<String, String>),
+    /// Result of a spaces tool command (logs/actions/settings/secrets/...).
+    SpacesToolDone(Result<String, String>),
 }
 
 /// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.

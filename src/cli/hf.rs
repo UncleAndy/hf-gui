@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::cli::models::{
-    parse_repo_files_json, parse_repo_total_size, parse_search_json, ModelInfo, RepoFile,
+    parse_repo_files_json, parse_repo_total_size, parse_search_json, ModelInfo, RepoFile, RepoType,
     SearchFilters,
 };
 use crate::cli::runner::{
@@ -58,6 +58,8 @@ impl From<RunnerError> for HfError {
 /// Options for `hf download`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownloadOptions {
+    /// model / dataset / space (empty = model).
+    pub repo_type: String,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub revision: Option<String>,
@@ -186,15 +188,9 @@ impl HfClient {
         parse_repo_files_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
-    /// `hf models card <id> --text` (falls back to `download README.md`).
+    /// `hf models card <id> --text`.
     pub fn fetch_model_card(&self, repo_id: &str) -> Result<String, HfError> {
-        let mut cmd = self.cmd();
-        cmd.args(["models", "card", repo_id, "--text"]);
-        let out = capture(cmd, Duration::from_secs(30))?;
-        if out.code == 0 && !out.stdout.trim().is_empty() {
-            return Ok(out.stdout);
-        }
-        Err(HfError::BadOutput(stderr_excerpt(&out)))
+        self.fetch_repo_card(RepoType::Model, repo_id)
     }
 
     /// `hf --version`
@@ -358,8 +354,18 @@ impl HfClient {
         filters: &SearchFilters,
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<Vec<ModelInfo>, HfError> {
+        self.search_repos_filtered(RepoType::Model, filters, cancel)
+    }
+
+    /// Search models/datasets/spaces with list filters.
+    pub fn search_repos_filtered(
+        &self,
+        repo_type: RepoType,
+        filters: &SearchFilters,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Vec<ModelInfo>, HfError> {
         let mut cmd = self.cmd();
-        cmd.args(["models", "ls"]);
+        cmd.args([repo_type.plural(), "ls"]);
         let query = filters.query.trim();
         if !query.is_empty() {
             cmd.arg("--search").arg(query);
@@ -374,9 +380,11 @@ impl HfClient {
                 cmd.arg("--filter").arg(tag);
             }
         }
-        let np = filters.num_parameters.trim();
-        if !np.is_empty() {
-            cmd.arg("--num-parameters").arg(np);
+        if repo_type == RepoType::Model {
+            let np = filters.num_parameters.trim();
+            if !np.is_empty() {
+                cmd.arg("--num-parameters").arg(np);
+            }
         }
         if let Some(sort) = filters.sort.as_deref() {
             if !sort.trim().is_empty() {
@@ -396,19 +404,250 @@ impl HfClient {
         parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
-    /// `hf models info <repo_id> --json`
-    pub fn model_info(&self, repo_id: &str) -> Result<ModelInfo, HfError> {
+    /// `hf spaces search <query>` (semantic search).
+    pub fn spaces_search(
+        &self,
+        query: &str,
+        filter: Option<&str>,
+        sdk: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ModelInfo>, HfError> {
         let mut cmd = self.cmd();
-        cmd.args(["models", "info", repo_id, "--json"]);
+        cmd.args(["spaces", "search", query.trim(), "--json"]);
+        if let Some(f) = filter.map(str::trim).filter(|f| !f.is_empty()) {
+            cmd.arg("--filter").arg(f);
+        }
+        if let Some(s) = sdk.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.arg("--sdk").arg(s);
+        }
+        cmd.arg("--limit").arg(limit.max(1).to_string());
         let out = capture(cmd, Duration::from_secs(30))?;
         if out.code != 0 {
-            return Err(HfError::Exit(out.code));
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
+    /// `hf <type> info <repo_id> --json`
+    pub fn repo_info(&self, repo_type: RepoType, repo_id: &str) -> Result<ModelInfo, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args([repo_type.plural(), "info", repo_id, "--json"]);
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
         }
         let mut items = parse_search_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))?;
         items
             .pop()
-            .map(|i| i)
-            .ok_or_else(|| HfError::BadOutput("пустой ответ models info".into()))
+            .ok_or_else(|| HfError::BadOutput(format!("пустой ответ {} info", repo_type.plural())))
+    }
+
+    /// `hf models info <repo_id> --json`
+    pub fn model_info(&self, repo_id: &str) -> Result<ModelInfo, HfError> {
+        self.repo_info(RepoType::Model, repo_id)
+    }
+
+    /// `hf <type> ls <repo_id> --recursive --json`.
+    pub fn list_repo_files_for(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        revision: Option<&str>,
+    ) -> Result<Vec<RepoFile>, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args([repo_type.plural(), "ls", repo_id, "--recursive", "--json"]);
+        if let Some(rev) = revision {
+            if !rev.trim().is_empty() {
+                cmd.arg("--revision").arg(rev.trim());
+            }
+        }
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        parse_repo_files_json(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
+    /// `hf <type> card <repo_id> --text`.
+    pub fn fetch_repo_card(&self, repo_type: RepoType, repo_id: &str) -> Result<String, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args([repo_type.plural(), "card", repo_id, "--text"]);
+        let out = capture(cmd, Duration::from_secs(30))?;
+        if out.code == 0 && !out.stdout.trim().is_empty() {
+            return Ok(out.stdout);
+        }
+        Err(HfError::BadOutput(stderr_excerpt(&out)))
+    }
+
+    /// `hf datasets leaderboard <id> --limit N --json`.
+    pub fn datasets_leaderboard(&self, dataset_id: &str, limit: u32) -> Result<serde_json::Value, HfError> {
+        let lim = limit.max(1).to_string();
+        self.run_json(
+            &["datasets", "leaderboard", dataset_id, "--limit", &lim],
+            Duration::from_secs(30),
+        )
+    }
+
+    /// `hf datasets parquet <id> [--subset/--split] --json`.
+    pub fn datasets_parquet(
+        &self,
+        dataset_id: &str,
+        subset: Option<&str>,
+        split: Option<&str>,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec![
+            "datasets".into(),
+            "parquet".into(),
+            dataset_id.to_string(),
+        ];
+        if let Some(s) = subset.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--subset".into());
+            args.push(s.to_string());
+        }
+        if let Some(s) = split.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--split".into());
+            args.push(s.to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_json(&refs, Duration::from_secs(30))
+    }
+
+    /// `hf datasets sql "<query>"` (text table output).
+    pub fn datasets_sql(&self, sql: &str) -> Result<String, HfError> {
+        self.run_text(&["datasets", "sql", sql.trim()], Duration::from_secs(120))
+    }
+
+    /// `hf spaces logs <id> [--build] [-n N]`.
+    pub fn space_logs(
+        &self,
+        space_id: &str,
+        build: bool,
+        tail: Option<u32>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "logs".into(), space_id.to_string()];
+        if build {
+            args.push("--build".into());
+        }
+        if let Some(n) = tail {
+            args.push("-n".into());
+            args.push(n.to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(60))
+    }
+
+    pub fn spaces_hardware(&self) -> Result<String, HfError> {
+        self.run_text(&["spaces", "hardware"], Duration::from_secs(30))
+    }
+
+    pub fn space_pause(&self, space_id: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "pause", space_id], Duration::from_secs(60))
+    }
+
+    pub fn space_restart(&self, space_id: &str, factory_reboot: bool) -> Result<String, HfError> {
+        let mut args = vec!["spaces", "restart", space_id];
+        if factory_reboot {
+            args.push("--factory-reboot");
+        }
+        self.run_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn space_dev_mode(&self, space_id: &str, stop: bool) -> Result<String, HfError> {
+        let mut args = vec!["spaces", "dev-mode", space_id];
+        if stop {
+            args.push("--stop");
+        }
+        self.run_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn space_settings(
+        &self,
+        space_id: &str,
+        sleep_time: Option<u32>,
+        hardware: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "settings".into(), space_id.to_string()];
+        if let Some(s) = sleep_time {
+            args.push("--sleep-time".into());
+            args.push(s.to_string());
+        }
+        if let Some(h) = hardware.map(str::trim).filter(|h| !h.is_empty()) {
+            args.push("--hardware".into());
+            args.push(h.to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(60))
+    }
+
+    pub fn space_hot_reload(
+        &self,
+        space_id: &str,
+        filename: Option<&str>,
+        local_file: &std::path::Path,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "hot-reload".into(), space_id.to_string()];
+        if let Some(f) = filename.map(str::trim).filter(|f| !f.is_empty()) {
+            args.push(f.to_string());
+        }
+        args.push("--local-file".into());
+        args.push(local_file.to_string_lossy().to_string());
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(120))
+    }
+
+    pub fn space_secrets_list(&self, space_id: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "secrets", "list", space_id], Duration::from_secs(30))
+    }
+    pub fn space_secrets_add(&self, space_id: &str, pairs: &[String]) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "secrets".into(), "add".into(), space_id.to_string()];
+        for p in pairs {
+            let p = p.trim();
+            if !p.is_empty() {
+                args.push("-s".into());
+                args.push(p.to_string());
+            }
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(30))
+    }
+    pub fn space_secrets_delete(&self, space_id: &str, key: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "secrets", "delete", space_id, key.trim(), "-y"], Duration::from_secs(30))
+    }
+    pub fn space_variables_list(&self, space_id: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "variables", "list", space_id], Duration::from_secs(30))
+    }
+    pub fn space_variables_add(&self, space_id: &str, pairs: &[String]) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "variables".into(), "add".into(), space_id.to_string()];
+        for p in pairs {
+            let p = p.trim();
+            if !p.is_empty() {
+                args.push("-e".into());
+                args.push(p.to_string());
+            }
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(30))
+    }
+    pub fn space_variables_delete(&self, space_id: &str, key: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "variables", "delete", space_id, key.trim(), "-y"], Duration::from_secs(30))
+    }
+    pub fn space_volumes_list(&self, space_id: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "volumes", "list", space_id], Duration::from_secs(30))
+    }
+    pub fn space_volumes_set(&self, space_id: &str, specs: &[String]) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["spaces".into(), "volumes".into(), "set".into(), space_id.to_string()];
+        for s in specs {
+            let s = s.trim();
+            if !s.is_empty() {
+                args.push("-v".into());
+                args.push(s.to_string());
+            }
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, Duration::from_secs(30))
+    }
+    pub fn space_volumes_delete(&self, space_id: &str) -> Result<String, HfError> {
+        self.run_text(&["spaces", "volumes", "delete", space_id, "-y"], Duration::from_secs(30))
     }
 
     /// `hf models ls <repo_id> --recursive --json` — суммарный размер всех
@@ -423,10 +662,15 @@ impl HfClient {
         parse_repo_total_size(&out.stdout).map_err(|e| HfError::Parse(e.to_string()))
     }
 
-    /// Fetch model README via `hf models card --text`, falling back to downloading
-    /// README.md into a temp dir for older CLI versions.
+    /// Fetch model README (kept for existing call sites).
     pub fn fetch_readme(&self, repo_id: &str) -> Result<String, HfError> {
-        if let Ok(text) = self.fetch_model_card(repo_id) {
+        self.fetch_readme_for(RepoType::Model, repo_id)
+    }
+
+    /// Fetch README/card for any repo type via `<type> card --text`, falling back
+    /// to downloading README.md into a temp dir.
+    pub fn fetch_readme_for(&self, repo_type: RepoType, repo_id: &str) -> Result<String, HfError> {
+        if let Ok(text) = self.fetch_repo_card(repo_type, repo_id) {
             return Ok(text);
         }
         let nanos = std::time::SystemTime::now()
@@ -441,6 +685,9 @@ impl HfClient {
         }
         let mut cmd = self.cmd();
         cmd.arg("download").arg(repo_id).arg("README.md");
+        if repo_type != RepoType::Model {
+            cmd.arg("--type").arg(repo_type.as_str());
+        }
         cmd.arg("--local-dir").arg(&tmp).arg("--quiet");
         let out = capture(cmd, Duration::from_secs(60));
         let result = match out {
@@ -498,6 +745,10 @@ impl HfClient {
     ) -> Result<SpawnedProcess, HfError> {
         let mut cmd = self.cmd();
         cmd.arg("download").arg(repo_id);
+        let repo_type = opts.repo_type.trim();
+        if !repo_type.is_empty() && repo_type != "model" {
+            cmd.arg("--type").arg(repo_type);
+        }
         cmd.arg("--local-dir").arg(target);
         if let Some(rev) = opts.revision.as_deref() {
             if !rev.trim().is_empty() {
@@ -857,6 +1108,7 @@ mod tests {
         let client = HfClient::new(hf);
         let target = tmp.path().join("target");
         let opts = DownloadOptions {
+            repo_type: "dataset".into(),
             include: vec!["*.json".into(), "README.md".into()],
             exclude: vec!["*.bin".into()],
             revision: Some("main".into()),
@@ -952,5 +1204,77 @@ mod tests {
         assert!(recorded2.contains("upload-large-folder org/model"), "{recorded2}");
         assert!(recorded2.contains("--num-workers 8"), "{recorded2}");
         assert!(recorded2.contains("--no-report"), "{recorded2}");
+    }
+
+    #[test]
+    fn datasets_and_spaces_commands_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" >> \"{}\"\necho '[]'\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let filters = SearchFilters {
+            query: "code".into(),
+            author: "org".into(),
+            tags: vec!["text".into()],
+            num_parameters: "min:1B".into(),
+            sort: Some("downloads".into()),
+            limit: 5,
+        };
+        let _ = client.search_repos_filtered(RepoType::Dataset, &filters, None);
+        let _ = client.spaces_search("image", Some("chat"), Some("gradio"), 3);
+        let _ = client.datasets_parquet("org/ds", Some("en"), Some("train"));
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("datasets ls"), "{recorded}");
+        assert!(recorded.contains("--search code"), "{recorded}");
+        assert!(!recorded.contains("--num-parameters"), "{recorded}");
+        assert!(recorded.contains("spaces search image"), "{recorded}");
+        assert!(recorded.contains("--filter chat"), "{recorded}");
+        assert!(recorded.contains("--sdk gradio"), "{recorded}");
+        assert!(recorded.contains("datasets parquet org/ds"), "{recorded}");
+        assert!(recorded.contains("--subset en"), "{recorded}");
+        assert!(recorded.contains("--split train"), "{recorded}");
+    }
+
+    #[test]
+    fn space_actions_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\necho \"$@\" >> \"{}\"\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let _ = client.space_restart("org/sp", true);
+        let _ = client.space_settings("org/sp", Some(300), Some("cpu-basic"));
+        let _ = client.space_secrets_delete("org/sp", "TOKEN");
+        let local = tmp.path().join("app.py");
+        std::fs::write(&local, b"print(1)").unwrap();
+        let _ = client.space_hot_reload("org/sp", Some("app.py"), &local);
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert!(recorded.contains("spaces restart org/sp --factory-reboot"), "{recorded}");
+        assert!(recorded.contains("spaces settings org/sp --sleep-time 300 --hardware cpu-basic"), "{recorded}");
+        assert!(recorded.contains("spaces secrets delete org/sp TOKEN -y"), "{recorded}");
+        assert!(recorded.contains("spaces hot-reload org/sp app.py --local-file"), "{recorded}");
     }
 }

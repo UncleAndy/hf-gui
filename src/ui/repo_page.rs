@@ -5,7 +5,7 @@ use gtk4::{
     Box, Button, CheckButton, Label, ListBox, Orientation, Spinner, Stack, StackSwitcher,
 };
 
-use crate::cli::models::{ModelInfo, RepoFile};
+use crate::cli::models::{ModelInfo, RepoFile, RepoType};
 use crate::ui::catalog_page::format_size;
 
 /// Widgets of the repository detail page.
@@ -149,7 +149,7 @@ pub fn build() -> (Box, RepoWidgets) {
 }
 
 /// Show the loading state for a repository.
-pub fn show_loading(widgets: &RepoWidgets, repo_id: &str) {
+pub fn show_loading(widgets: &RepoWidgets, repo_type: RepoType, repo_id: &str) {
     widgets.title.set_text(repo_id);
     widgets.overview_label.set_text("");
     widgets.files_status.set_text("");
@@ -169,10 +169,15 @@ pub fn set_error(widgets: &RepoWidgets, message: &str) {
 }
 
 /// Populate overview and files tabs.
-pub fn show_repo(widgets: &RepoWidgets, info: &ModelInfo, files: &[RepoFile]) {
+pub fn show_repo(
+    widgets: &RepoWidgets,
+    repo_type: RepoType,
+    info: &ModelInfo,
+    files: &[RepoFile],
+) {
     widgets.spinner.stop();
     widgets.title.set_text(info.id.as_str());
-    widgets.overview_label.set_text(&overview_text(info));
+    widgets.overview_label.set_text(&overview_text(repo_type, info));
     populate_files(widgets, files);
     widgets.stack.set_visible_child_name("content");
 }
@@ -247,8 +252,14 @@ pub fn selected_files(widgets: &RepoWidgets) -> Vec<String> {
         .collect()
 }
 
-fn overview_text(info: &ModelInfo) -> String {
+fn overview_text(repo_type: RepoType, info: &ModelInfo) -> String {
     let mut lines = Vec::new();
+    let type_name = match repo_type {
+        RepoType::Model => "модель",
+        RepoType::Dataset => "датасет",
+        RepoType::Space => "пространство",
+    };
+    lines.push(format!("Тип: {type_name}"));
     lines.push(format!("ID: {}", info.id));
     if let Some(a) = &info.author {
         lines.push(format!("Автор: {a}"));
@@ -271,6 +282,31 @@ fn overview_text(info: &ModelInfo) -> String {
     }
     if let Some(l) = &info.library_name {
         lines.push(format!("Библиотека: {l}"));
+    }
+    if let Some(sdk) = &info.sdk {
+        lines.push(format!("SDK: {sdk}"));
+    }
+    if let Some(rt) = &info.runtime {
+        if let Some(stage) = rt.get("stage").and_then(|v| v.as_str()) {
+            lines.push(format!("Runtime stage: {stage}"));
+        }
+        if let Some(cur) = rt
+            .get("requested_hardware")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                rt.get("raw")
+                    .and_then(|raw| raw.get("hardware"))
+                    .and_then(|hw| hw.get("requested"))
+                    .and_then(|v| v.as_str())
+            })
+            .or_else(|| {
+                rt.get("hardware")
+                    .and_then(|hw| hw.get("current"))
+                    .and_then(|v| v.as_str())
+            })
+        {
+            lines.push(format!("Hardware: {cur}"));
+        }
     }
     if let Some(c) = &info.created_at {
         lines.push(format!("Создано: {c}"));
