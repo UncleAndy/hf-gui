@@ -33,3 +33,4 @@ pub mod papers_page;
 pub mod jobs_page;
 pub mod endpoints_page;
 pub mod buckets_page;
+pub mod meta_page;

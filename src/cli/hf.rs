@@ -1539,6 +1539,95 @@ impl HfClient {
         self.args_text(&args, Duration::from_secs(120))
     }
 
+    pub fn env_info(&self) -> Result<String, HfError> {
+        self.args_text(&["env".into()], Duration::from_secs(30))
+    }
+
+    pub fn update_cli(&self) -> Result<String, HfError> {
+        self.args_text(&["update".into()], Duration::from_secs(180))
+    }
+
+    pub fn skills_list(&self) -> Result<String, HfError> {
+        self.args_text(&["skills".into(), "list".into()], Duration::from_secs(30))
+    }
+
+    pub fn skills_preview(&self) -> Result<String, HfError> {
+        self.args_text(&["skills".into(), "preview".into()], Duration::from_secs(30))
+    }
+
+    pub fn skills_add(
+        &self,
+        name: Option<&str>,
+        claude: bool,
+        global: bool,
+        dest: Option<&str>,
+        force: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["skills".into(), "add".into()];
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(n.into());
+        }
+        if claude {
+            args.push("--claude".into());
+        }
+        if global {
+            args.push("--global".into());
+        }
+        Self::add_endpoint_opt(&mut args, "--dest", dest);
+        if force {
+            args.push("--force".into());
+        }
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
+    pub fn skills_update(
+        &self,
+        name: Option<&str>,
+        claude: bool,
+        global: bool,
+        dest: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["skills".into(), "update".into()];
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(n.into());
+        }
+        if claude {
+            args.push("--claude".into());
+        }
+        if global {
+            args.push("--global".into());
+        }
+        Self::add_endpoint_opt(&mut args, "--dest", dest);
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
+    pub fn extensions_list(&self) -> Result<String, HfError> {
+        self.args_text(&["extensions".into(), "list".into()], Duration::from_secs(30))
+    }
+
+    pub fn extensions_search(&self, query: Option<&str>) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["extensions".into(), "search".into()];
+        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(q.into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn extensions_install(&self, repo_id: &str, force: bool) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["extensions".into(), "install".into(), repo_id.trim().into()];
+        if force {
+            args.push("--force".into());
+        }
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
+    pub fn extensions_remove(&self, name: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["extensions".into(), "remove".into(), name.trim().into()],
+            Duration::from_secs(30),
+        )
+    }
+
     pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);

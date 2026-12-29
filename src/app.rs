@@ -25,7 +25,7 @@ use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{buckets_page, catalog_page, collections_page, datasets_page, downloads_page, endpoints_page, jobs_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
+use crate::ui::{buckets_page, catalog_page, collections_page, datasets_page, downloads_page, endpoints_page, jobs_page, meta_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -44,6 +44,7 @@ struct Ui {
     jobs: jobs_page::JobsWidgets,
     endpoints: endpoints_page::EndpointsWidgets,
     buckets: buckets_page::BucketsWidgets,
+    meta: meta_page::MetaWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
     repo_current_type: Rc<std::cell::RefCell<RepoType>>,
@@ -151,6 +152,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (jobs_root, jobs_w) = jobs_page::build();
     let (endpoints_root, endpoints_w) = endpoints_page::build();
     let (buckets_root, buckets_w) = buckets_page::build();
+    let (meta_root, meta_w) = meta_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
@@ -166,6 +168,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     stack.add_named(&jobs_root, Some("jobs"));
     stack.add_named(&endpoints_root, Some("endpoints"));
     stack.add_named(&buckets_root, Some("buckets"));
+    stack.add_named(&meta_root, Some("meta"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -207,6 +210,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         jobs: jobs_w,
         endpoints: endpoints_w,
         buckets: buckets_w,
+        meta: meta_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
         repo_current_type: Rc::new(std::cell::RefCell::new(RepoType::Model)),
@@ -239,6 +243,7 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_jobs(&ui.clone(), &ctx.clone());
     wire_endpoints(&ui.clone(), &ctx.clone());
     wire_buckets(&ui.clone(), &ctx.clone());
+    wire_meta(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -278,7 +283,7 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
                 render_uploads(&ctx_c, &ui_c);
             }
             "datasets" | "spaces" | "collections" | "webhooks" | "papers" | "jobs"
-            | "endpoints" | "buckets" => {}
+            | "endpoints" | "buckets" | "meta" => {}
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
             }
@@ -2478,6 +2483,153 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
     });
 }
 
+fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_e = ui.clone();
+    let ctx_e = ctx.clone();
+    ui.borrow().meta.env_btn.connect_clicked(move |_| {
+        meta_page::set_result(&ui_e.borrow().meta, "hf env…", "");
+        run_misc_tool(&ctx_e, "meta", |c| c.env_info().map_err(|e| e.to_string()));
+    });
+
+    let ui_v = ui.clone();
+    let ctx_v = ctx.clone();
+    ui.borrow().meta.version_btn.connect_clicked(move |_| {
+        meta_page::set_result(&ui_v.borrow().meta, "Версия…", "");
+        run_misc_tool(&ctx_v, "meta", |c| c.version().map_err(|e| e.to_string()));
+    });
+
+    let ui_u = ui.clone();
+    let ctx_u = ctx.clone();
+    ui.borrow().meta.update_btn.connect_clicked(move |_| {
+        let ui_c = ui_u.clone();
+        let ctx_c = ctx_u.clone();
+        ask_confirm(
+            &ui_u,
+            "Обновить CLI hf?",
+            "Будет выполнено hf update (сетевые изменения).",
+            move || {
+                meta_page::set_result(&ui_c.borrow().meta, "hf update…", "");
+                run_misc_tool(&ctx_c, "meta", |c| c.update_cli().map_err(|e| e.to_string()));
+            },
+        );
+    });
+
+    let ui_sl = ui.clone();
+    let ctx_sl = ctx.clone();
+    ui.borrow().meta.skills_list_btn.connect_clicked(move |_| {
+        meta_page::set_result(&ui_sl.borrow().meta, "skills list…", "");
+        run_misc_tool(&ctx_sl, "meta", |c| c.skills_list().map_err(|e| e.to_string()));
+    });
+
+    let ui_sa = ui.clone();
+    let ctx_sa = ctx.clone();
+    ui.borrow().meta.skills_add_btn.connect_clicked(move |_| {
+        let (name, dest, claude, global, force) = {
+            let w = ui_sa.borrow();
+            let m = &w.meta;
+            (
+                m.skill_name.text().trim().to_string(),
+                m.skill_dest.text().trim().to_string(),
+                m.skill_claude.is_active(),
+                m.skill_global.is_active(),
+                m.skill_force.is_active(),
+            )
+        };
+        meta_page::set_result(&ui_sa.borrow().meta, "skills add…", "");
+        let n = if name.is_empty() { None } else { Some(name) };
+        let d = if dest.is_empty() { None } else { Some(dest) };
+        run_misc_tool(&ctx_sa, "meta", move |c| {
+            c.skills_add(n.as_deref(), claude, global, d.as_deref(), force)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_su = ui.clone();
+    let ctx_su = ctx.clone();
+    ui.borrow().meta.skills_update_btn.connect_clicked(move |_| {
+        let (name, dest, claude, global) = {
+            let w = ui_su.borrow();
+            let m = &w.meta;
+            (
+                m.skill_name.text().trim().to_string(),
+                m.skill_dest.text().trim().to_string(),
+                m.skill_claude.is_active(),
+                m.skill_global.is_active(),
+            )
+        };
+        meta_page::set_result(&ui_su.borrow().meta, "skills update…", "");
+        let n = if name.is_empty() { None } else { Some(name) };
+        let d = if dest.is_empty() { None } else { Some(dest) };
+        run_misc_tool(&ctx_su, "meta", move |c| {
+            c.skills_update(n.as_deref(), claude, global, d.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_sp = ui.clone();
+    let ctx_sp = ctx.clone();
+    ui.borrow().meta.skills_preview_btn.connect_clicked(move |_| {
+        meta_page::set_result(&ui_sp.borrow().meta, "skills preview…", "");
+        run_misc_tool(&ctx_sp, "meta", |c| c.skills_preview().map_err(|e| e.to_string()));
+    });
+
+    let ui_el = ui.clone();
+    let ctx_el = ctx.clone();
+    ui.borrow().meta.ext_list_btn.connect_clicked(move |_| {
+        meta_page::set_result(&ui_el.borrow().meta, "extensions list…", "");
+        run_misc_tool(&ctx_el, "meta", |c| c.extensions_list().map_err(|e| e.to_string()));
+    });
+
+    let ui_es = ui.clone();
+    let ctx_es = ctx.clone();
+    ui.borrow().meta.ext_search_btn.connect_clicked(move |_| {
+        let q = { ui_es.borrow().meta.ext_query.text().trim().to_string() };
+        meta_page::set_result(&ui_es.borrow().meta, "extensions search…", "");
+        let q_opt = if q.is_empty() { None } else { Some(q) };
+        run_misc_tool(&ctx_es, "meta", move |c| {
+            c.extensions_search(q_opt.as_deref()).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_ei = ui.clone();
+    let ctx_ei = ctx.clone();
+    ui.borrow().meta.ext_install_btn.connect_clicked(move |_| {
+        let repo = { ui_ei.borrow().meta.ext_repo.text().trim().to_string() };
+        if repo.is_empty() {
+            return;
+        }
+        let ui_c = ui_ei.clone();
+        let ctx_c = ctx_ei.clone();
+        let detail = format!("Установить расширение {repo}? Сторонний код CLI.");
+        let repo_c = repo.clone();
+        ask_confirm(&ui_ei, "Установить расширение?", &detail, move || {
+            meta_page::set_result(&ui_c.borrow().meta, "extensions install…", "");
+            run_misc_tool(&ctx_c, "meta", move |c| {
+                c.extensions_install(&repo_c, false).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_er = ui.clone();
+    let ctx_er = ctx.clone();
+    ui.borrow().meta.ext_remove_btn.connect_clicked(move |_| {
+        let name = { ui_er.borrow().meta.ext_name.text().trim().to_string() };
+        if name.is_empty() {
+            return;
+        }
+        let ui_c = ui_er.clone();
+        let ctx_c = ctx_er.clone();
+        let detail = format!("Удалить расширение {name}?");
+        let name_c = name.clone();
+        ask_confirm(&ui_er, "Удалить расширение?", &detail, move || {
+            meta_page::set_result(&ui_c.borrow().meta, "extensions remove…", "");
+            run_misc_tool(&ctx_c, "meta", move |c| {
+                c.extensions_remove(&name_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
@@ -3020,6 +3172,7 @@ fn handle_ui_event(
                 "jobs" => jobs_page::set_result(&w.jobs, &ok, &err),
                 "endpoints" => endpoints_page::set_result(&w.endpoints, &ok, &err),
                 "buckets" => buckets_page::set_result(&w.buckets, &ok, &err),
+                "meta" => meta_page::set_result(&w.meta, &ok, &err),
                 _ => {}
             }
         }
