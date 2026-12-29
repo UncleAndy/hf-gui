@@ -2,7 +2,7 @@
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box, Button, CheckButton, Label, ListBox, Orientation, Spinner, Stack, StackSwitcher,
+    Box, Button, CheckButton, Entry, Label, ListBox, Orientation, Spinner, Stack, StackSwitcher,
 };
 
 use crate::cli::models::{ModelInfo, RepoFile, RepoType};
@@ -25,6 +25,20 @@ pub struct RepoWidgets {
     pub files_list: ListBox,
     pub files_download_btn: Button,
     pub file_checks: std::rc::Rc<std::cell::RefCell<Vec<(String, CheckButton)>>>,
+    pub disc_num: Entry,
+    pub disc_title: Entry,
+    pub disc_body: Entry,
+    pub disc_pr: CheckButton,
+    pub disc_list_btn: Button,
+    pub disc_info_btn: Button,
+    pub disc_diff_btn: Button,
+    pub disc_create_btn: Button,
+    pub disc_comment_btn: Button,
+    pub disc_close_btn: Button,
+    pub disc_reopen_btn: Button,
+    pub disc_rename_btn: Button,
+    pub disc_merge_btn: Button,
+    pub disc_result: Label,
 }
 
 /// Build the repository detail page (initially hidden in the main stack).
@@ -124,6 +138,71 @@ pub fn build() -> (Box, RepoWidgets) {
     files_page.append(&files_scroll);
     tabs_stack.add_titled(&files_page, Some("files"), "Файлы");
 
+    // Discussions / pull requests tab.
+    let disc_page = Box::new(Orientation::Vertical, 6);
+    let disc_row1 = Box::new(Orientation::Horizontal, 6);
+    let disc_list_btn = Button::new();
+    disc_list_btn.set_label("Список");
+    disc_row1.append(&disc_list_btn);
+    let disc_num = Entry::new();
+    disc_num.set_placeholder_text(Some("№"));
+    disc_num.set_width_chars(6);
+    disc_row1.append(&disc_num);
+    let disc_info_btn = Button::new();
+    disc_info_btn.set_label("Инфо");
+    disc_row1.append(&disc_info_btn);
+    let disc_diff_btn = Button::new();
+    disc_diff_btn.set_label("Diff");
+    disc_row1.append(&disc_diff_btn);
+    let disc_close_btn = Button::new();
+    disc_close_btn.set_label("Закрыть");
+    disc_row1.append(&disc_close_btn);
+    let disc_reopen_btn = Button::new();
+    disc_reopen_btn.set_label("Открыть");
+    disc_row1.append(&disc_reopen_btn);
+    let disc_merge_btn = Button::new();
+    disc_merge_btn.set_label("Слить PR");
+    disc_row1.append(&disc_merge_btn);
+    disc_page.append(&disc_row1);
+
+    let disc_row2 = Box::new(Orientation::Horizontal, 6);
+    let disc_title = Entry::new();
+    disc_title.set_placeholder_text(Some("Заголовок"));
+    disc_title.set_hexpand(true);
+    disc_row2.append(&disc_title);
+    let disc_body = Entry::new();
+    disc_body.set_placeholder_text(Some("Текст / комментарий (Markdown)"));
+    disc_body.set_hexpand(true);
+    disc_row2.append(&disc_body);
+    let disc_pr = CheckButton::with_label("PR");
+    disc_row2.append(&disc_pr);
+    let disc_create_btn = Button::new();
+    disc_create_btn.set_label("Создать");
+    disc_row2.append(&disc_create_btn);
+    disc_page.append(&disc_row2);
+
+    let disc_row3 = Box::new(Orientation::Horizontal, 6);
+    let disc_comment_btn = Button::new();
+    disc_comment_btn.set_label("Комментировать");
+    disc_row3.append(&disc_comment_btn);
+    let disc_rename_btn = Button::new();
+    disc_rename_btn.set_label("Переименовать");
+    disc_row3.append(&disc_rename_btn);
+    disc_page.append(&disc_row3);
+
+    let disc_scroll = gtk4::ScrolledWindow::new();
+    disc_scroll.set_hexpand(true);
+    disc_scroll.set_vexpand(true);
+    let disc_result = Label::new(Some(""));
+    disc_result.set_halign(gtk4::Align::Start);
+    disc_result.set_valign(gtk4::Align::Start);
+    disc_result.set_wrap(true);
+    disc_result.set_selectable(true);
+    disc_result.add_css_class("hf-gui-row-meta");
+    disc_scroll.set_child(Some(&disc_result));
+    disc_page.append(&disc_scroll);
+    tabs_stack.add_titled(&disc_page, Some("discussions"), "Обсуждения");
+
     content.append(&tabs_stack);
     stack.add_named(&content, Some("content"));
     root.append(&stack);
@@ -144,8 +223,27 @@ pub fn build() -> (Box, RepoWidgets) {
         files_list,
         files_download_btn,
         file_checks: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+        disc_num,
+        disc_title,
+        disc_body,
+        disc_pr,
+        disc_list_btn,
+        disc_info_btn,
+        disc_diff_btn,
+        disc_create_btn,
+        disc_comment_btn,
+        disc_close_btn,
+        disc_reopen_btn,
+        disc_rename_btn,
+        disc_merge_btn,
+        disc_result,
     };
     (root, widget)
+}
+
+/// Set the discussions tab result text.
+pub fn set_disc_result(widgets: &RepoWidgets, text: &str) {
+    widgets.disc_result.set_text(text);
 }
 
 /// Show the loading state for a repository.
@@ -290,22 +388,10 @@ fn overview_text(repo_type: RepoType, info: &ModelInfo) -> String {
         if let Some(stage) = rt.get("stage").and_then(|v| v.as_str()) {
             lines.push(format!("Runtime stage: {stage}"));
         }
-        if let Some(cur) = rt
-            .get("requested_hardware")
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                rt.get("raw")
-                    .and_then(|raw| raw.get("hardware"))
-                    .and_then(|hw| hw.get("requested"))
-                    .and_then(|v| v.as_str())
-            })
-            .or_else(|| {
-                rt.get("hardware")
-                    .and_then(|hw| hw.get("current"))
-                    .and_then(|v| v.as_str())
-            })
-        {
-            lines.push(format!("Hardware: {cur}"));
+        if let Some(hw) = rt.get("hardware").and_then(|v| v.as_object()) {
+            if let Some(cur) = hw.get("current").and_then(|v| v.as_str()) {
+                lines.push(format!("Hardware: {cur}"));
+            }
         }
     }
     if let Some(c) = &info.created_at {

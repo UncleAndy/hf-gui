@@ -107,6 +107,10 @@ pub enum UiEvent {
     DatasetToolDone(Result<String, String>),
     /// Result of a spaces tool command (logs/actions/settings/secrets/...).
     SpacesToolDone(Result<String, String>),
+    /// Result of a misc page tool command: (page tag, result).
+    MiscToolDone(String, Result<String, String>),
+    /// Paper markdown loaded for the viewer: (viewer key, text or error).
+    PaperReadDone(String, Result<String, String>),
 }
 
 /// Главный контекст приложения: хранится в GTK-потоке через Rc<RefCell<AppCtx>>.

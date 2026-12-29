@@ -652,6 +652,504 @@ impl HfClient {
 
     /// `hf models ls <repo_id> --recursive --json` — суммарный размер всех
     /// файлов модели (байты) для расчёта прогресса недокачанной загрузки.
+    fn args_text(&self, args: &[String], timeout: Duration) -> Result<String, HfError> {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_text(&refs, timeout)
+    }
+
+    fn args_json(&self, args: &[String], timeout: Duration) -> Result<serde_json::Value, HfError> {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        self.run_json(&refs, timeout)
+    }
+
+    fn discussion_args(&self, sub: &str, repo_type: RepoType, repo_id: &str) -> Vec<String> {
+        vec![
+            "discussions".into(),
+            sub.into(),
+            repo_id.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ]
+    }
+
+    pub fn discussions_list(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        author: Option<&str>,
+        limit: u32,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args = self.discussion_args("ls", repo_type, repo_id);
+        if let Some(a) = author.map(str::trim).filter(|a| !a.is_empty()) {
+            args.push("--author".into());
+            args.push(a.into());
+        }
+        args.push("--limit".into());
+        args.push(limit.max(1).to_string());
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn discussion_info(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args = vec![
+            "discussions".into(),
+            "info".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        // type flag must come before positional args for click? Click accepts options anywhere.
+        args.swap(3, 4);
+        args.swap(4, 5);
+        // Rebuild cleanly: repo_id num --type type
+        let args = vec![
+            "discussions".into(),
+            "info".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn discussion_diff(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+    ) -> Result<String, HfError> {
+        let args = vec![
+            "discussions".into(),
+            "diff".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn discussion_create(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        title: &str,
+        body: &str,
+        pull_request: bool,
+    ) -> Result<String, HfError> {
+        let mut args = self.discussion_args("create", repo_type, repo_id);
+        if !title.trim().is_empty() {
+            args.push("--title".into());
+            args.push(title.trim().into());
+        }
+        if !body.trim().is_empty() {
+            args.push("--body".into());
+            args.push(body.into());
+        }
+        if pull_request {
+            args.push("--pr".into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn discussion_comment(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+        body: &str,
+    ) -> Result<String, HfError> {
+        let args = vec![
+            "discussions".into(),
+            "comment".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--body".into(),
+            body.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn discussion_close(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+        comment: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args = vec![
+            "discussions".into(),
+            "close".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            args.push("--comment".into());
+            args.push(c.into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn discussion_reopen(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+        comment: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args = vec![
+            "discussions".into(),
+            "reopen".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            args.push("--comment".into());
+            args.push(c.into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn discussion_rename(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+        new_title: &str,
+    ) -> Result<String, HfError> {
+        let args = vec![
+            "discussions".into(),
+            "rename".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            new_title.trim().to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn discussion_merge(
+        &self,
+        repo_type: RepoType,
+        repo_id: &str,
+        num: u32,
+        comment: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args = vec![
+            "discussions".into(),
+            "merge".into(),
+            repo_id.to_string(),
+            num.to_string(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        if let Some(c) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            args.push("--comment".into());
+            args.push(c.into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn collections_list(
+        &self,
+        owner: Option<&str>,
+        item: Option<&str>,
+        sort: Option<&str>,
+        limit: u32,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["collections".into(), "list".into()];
+        if let Some(o) = owner.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--owner".into());
+            args.push(o.into());
+        }
+        if let Some(i) = item.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--item".into());
+            args.push(i.into());
+        }
+        if let Some(s) = sort.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--sort".into());
+            args.push(s.into());
+        }
+        args.push("--limit".into());
+        args.push(limit.max(1).to_string());
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn collection_info(&self, slug: &str) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["collections".into(), "info".into(), slug.to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn collection_create(
+        &self,
+        title: &str,
+        namespace: Option<&str>,
+        description: Option<&str>,
+        private: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["collections".into(), "create".into(), title.to_string()];
+        if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--namespace".into());
+            args.push(ns.into());
+        }
+        if let Some(d) = description.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--description".into());
+            args.push(d.into());
+        }
+        if private {
+            args.push("--private".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn collection_update(
+        &self,
+        slug: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        private: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> =
+            vec!["collections".into(), "update".into(), slug.to_string()];
+        if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--title".into());
+            args.push(t.into());
+        }
+        if let Some(d) = description.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--description".into());
+            args.push(d.into());
+        }
+        if private {
+            args.push("--private".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn collection_delete(&self, slug: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["collections".into(), "delete".into(), slug.to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn collection_add_item(
+        &self,
+        slug: &str,
+        item_id: &str,
+        item_type: &str,
+        note: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "collections".into(),
+            "add-item".into(),
+            slug.to_string(),
+            item_id.to_string(),
+            item_type.to_string(),
+        ];
+        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--note".into());
+            args.push(n.into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn collection_delete_item(&self, slug: &str, item_object_id: &str) -> Result<String, HfError> {
+        self.args_text(
+            &[
+                "collections".into(),
+                "delete-item".into(),
+                slug.to_string(),
+                item_object_id.to_string(),
+            ],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn collection_update_item(
+        &self,
+        slug: &str,
+        item_object_id: &str,
+        note: Option<&str>,
+        position: Option<i64>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "collections".into(),
+            "update-item".into(),
+            slug.to_string(),
+            item_object_id.to_string(),
+        ];
+        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--note".into());
+            args.push(n.into());
+        }
+        if let Some(p) = position {
+            args.push("--position".into());
+            args.push(p.to_string());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn webhooks_list(&self) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["webhooks".into(), "list".into()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn webhook_info(&self, id: &str) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["webhooks".into(), "info".into(), id.to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn webhook_create(
+        &self,
+        url: Option<&str>,
+        watch: Option<&str>,
+        domain: Option<&str>,
+        secret: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["webhooks".into(), "create".into()];
+        if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--url".into());
+            args.push(u.into());
+        }
+        if let Some(w) = watch.map(str::trim).filter(|s| !s.is_empty()) {
+            for item in w.split(',') {
+                if !item.trim().is_empty() {
+                    args.push("--watch".into());
+                    args.push(item.trim().into());
+                }
+            }
+        }
+        if let Some(d) = domain.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--domain".into());
+            args.push(d.into());
+        }
+        if let Some(s) = secret.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--secret".into());
+            args.push(s.into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn webhook_update(
+        &self,
+        id: &str,
+        url: Option<&str>,
+        watch: Option<&str>,
+        domain: Option<&str>,
+        secret: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["webhooks".into(), "update".into(), id.to_string()];
+        if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--url".into());
+            args.push(u.into());
+        }
+        if let Some(w) = watch.map(str::trim).filter(|s| !s.is_empty()) {
+            for item in w.split(',') {
+                if !item.trim().is_empty() {
+                    args.push("--watch".into());
+                    args.push(item.trim().into());
+                }
+            }
+        }
+        if let Some(d) = domain.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--domain".into());
+            args.push(d.into());
+        }
+        if let Some(s) = secret.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--secret".into());
+            args.push(s.into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn webhook_delete(&self, id: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["webhooks".into(), "delete".into(), id.to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn webhook_set_enabled(&self, id: &str, enable: bool) -> Result<String, HfError> {
+        let sub = if enable { "enable" } else { "disable" };
+        self.args_text(
+            &["webhooks".into(), sub.into(), id.to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn papers_list(
+        &self,
+        date: Option<&str>,
+        week: Option<&str>,
+        month: Option<&str>,
+        submitter: Option<&str>,
+        sort: Option<&str>,
+        limit: u32,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["papers".into(), "list".into()];
+        for (flag, val) in [
+            ("--date", date),
+            ("--week", week),
+            ("--month", month),
+            ("--submitter", submitter),
+            ("--sort", sort),
+        ] {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                args.push(flag.into());
+                args.push(v.into());
+            }
+        }
+        args.push("--limit".into());
+        args.push(limit.max(1).to_string());
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn papers_search(&self, query: &str, limit: u32) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &[
+                "papers".into(),
+                "search".into(),
+                query.trim().to_string(),
+                "--limit".into(),
+                limit.max(1).to_string(),
+            ],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn paper_info(&self, paper_id: &str) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["papers".into(), "info".into(), paper_id.trim().to_string()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn paper_read(&self, paper_id: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["papers".into(), "read".into(), paper_id.trim().to_string()],
+            Duration::from_secs(60),
+        )
+    }
+
     pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);

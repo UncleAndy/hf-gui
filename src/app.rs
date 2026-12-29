@@ -25,7 +25,7 @@ use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, datasets_page, downloads_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page};
+use crate::ui::{catalog_page, collections_page, datasets_page, downloads_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -38,6 +38,9 @@ struct Ui {
     uploads: uploads_page::UploadsWidgets,
     datasets: datasets_page::DatasetsWidgets,
     spaces: spaces_page::SpacesWidgets,
+    collections: collections_page::CollectionsWidgets,
+    webhooks: webhooks_page::WebhooksWidgets,
+    papers: papers_page::PapersWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
     repo_current_type: Rc<std::cell::RefCell<RepoType>>,
@@ -139,6 +142,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (uploads_root, uploads_w) = uploads_page::build();
     let (datasets_root, datasets_w) = datasets_page::build();
     let (spaces_root, spaces_w) = spaces_page::build();
+    let (collections_root, collections_w) = collections_page::build();
+    let (webhooks_root, webhooks_w) = webhooks_page::build();
+    let (papers_root, papers_w) = papers_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
@@ -148,6 +154,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     stack.add_named(&uploads_root, Some("uploads"));
     stack.add_named(&datasets_root, Some("datasets"));
     stack.add_named(&spaces_root, Some("spaces"));
+    stack.add_named(&collections_root, Some("collections"));
+    stack.add_named(&webhooks_root, Some("webhooks"));
+    stack.add_named(&papers_root, Some("papers"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -183,6 +192,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         uploads: uploads_w,
         datasets: datasets_w,
         spaces: spaces_w,
+        collections: collections_w,
+        webhooks: webhooks_w,
+        papers: papers_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
         repo_current_type: Rc::new(std::cell::RefCell::new(RepoType::Model)),
@@ -209,6 +221,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_uploads(&ui.clone(), &ctx.clone());
     wire_datasets(&ui.clone(), &ctx.clone());
     wire_spaces(&ui.clone(), &ctx.clone());
+    wire_collections(&ui.clone(), &ctx.clone());
+    wire_webhooks(&ui.clone(), &ctx.clone());
+    wire_papers(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -247,7 +262,7 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
             "uploads" => {
                 render_uploads(&ctx_c, &ui_c);
             }
-            "datasets" | "spaces" => {}
+            "datasets" | "spaces" | "collections" | "webhooks" | "papers" => {}
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
             }
@@ -546,6 +561,8 @@ fn wire_repo(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         };
         start_download_flow(&ctx_d, &ui_d, &stack, &repo, opts);
     });
+
+    wire_repo_discussions(ui, ctx);
 }
 
 /// Uploads page handlers.
@@ -1218,6 +1235,650 @@ fn wire_spaces(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
     });
 }
 
+fn current_repo(ui: &Rc<std::cell::RefCell<Ui>>) -> (String, RepoType) {
+    let (rc, trc) = {
+        let w = ui.borrow();
+        (w.repo_current.clone(), w.repo_current_type.clone())
+    };
+    let id = rc.borrow().clone();
+    let kind = *trc.borrow();
+    (id, kind)
+}
+
+fn parse_num(text: &str) -> Option<u32> {
+    text.trim().parse::<u32>().ok()
+}
+
+fn run_misc_tool<F>(ctx: &Rc<std::cell::RefCell<AppCtx>>, tag: &'static str, f: F)
+where
+    F: FnOnce(&HfClient) -> Result<String, String> + Send + 'static,
+{
+    let client = client_for(ctx);
+    let evt_tx = ctx.borrow().evt_tx.clone();
+    std::thread::spawn(move || {
+        let res = f(&client);
+        match &res {
+            Ok(out) => log::op("TOOL", &format!("{tag}: ok ({} симв.)", out.len())),
+            Err(e) => log::op("TOOL", &format!("{tag}: ошибка: {e}")),
+        }
+        let _ = evt_tx.send(UiEvent::MiscToolDone(tag.to_string(), res));
+    });
+}
+
+fn set_disc_status(ui: &Rc<std::cell::RefCell<Ui>>, text: &str) {
+    repo_page::set_disc_result(&ui.borrow().repo, text);
+}
+
+fn wire_repo_discussions(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // List
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().repo.disc_list_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_l);
+        if id.is_empty() {
+            return;
+        }
+        set_disc_status(&ui_l, "Список обсуждений…");
+        run_misc_tool(&ctx_l, "discussions", move |c| {
+            c.discussions_list(kind, &id, None, 30)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Info
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().repo.disc_info_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_i);
+        let num = { parse_num(&ui_i.borrow().repo.disc_num.text()) };
+        let Some(num) = num else {
+            set_disc_status(&ui_i, "Укажите номер обсуждения");
+            return;
+        };
+        set_disc_status(&ui_i, "Инфо…");
+        run_misc_tool(&ctx_i, "discussions", move |c| {
+            c.discussion_info(kind, &id, num)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Diff
+    let ui_df = ui.clone();
+    let ctx_df = ctx.clone();
+    ui.borrow().repo.disc_diff_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_df);
+        let Some(num) = parse_num(&ui_df.borrow().repo.disc_num.text()) else {
+            set_disc_status(&ui_df, "Укажите номер обсуждения");
+            return;
+        };
+        set_disc_status(&ui_df, "Diff…");
+        run_misc_tool(&ctx_df, "discussions", move |c| {
+            c.discussion_diff(kind, &id, num).map_err(|e| e.to_string())
+        });
+    });
+
+    // Create
+    let ui_cr = ui.clone();
+    let ctx_cr = ctx.clone();
+    ui.borrow().repo.disc_create_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_cr);
+        let (title, body, pr) = {
+            let w = ui_cr.borrow();
+            (
+                w.repo.disc_title.text().trim().to_string(),
+                w.repo.disc_body.text().to_string(),
+                w.repo.disc_pr.is_active(),
+            )
+        };
+        if id.is_empty() || title.is_empty() {
+            set_disc_status(&ui_cr, "Укажите репозиторий и заголовок");
+            return;
+        }
+        set_disc_status(&ui_cr, "Создание…");
+        run_misc_tool(&ctx_cr, "discussions", move |c| {
+            c.discussion_create(kind, &id, &title, &body, pr)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Comment
+    let ui_cm = ui.clone();
+    let ctx_cm = ctx.clone();
+    ui.borrow().repo.disc_comment_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_cm);
+        let (num, body) = {
+            let w = ui_cm.borrow();
+            (
+                parse_num(&w.repo.disc_num.text()),
+                w.repo.disc_body.text().to_string(),
+            )
+        };
+        let Some(num) = num else {
+            set_disc_status(&ui_cm, "Укажите номер обсуждения");
+            return;
+        };
+        if body.trim().is_empty() {
+            set_disc_status(&ui_cm, "Введите текст комментария");
+            return;
+        }
+        set_disc_status(&ui_cm, "Комментарий…");
+        run_misc_tool(&ctx_cm, "discussions", move |c| {
+            c.discussion_comment(kind, &id, num, &body)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Close
+    let ui_cl = ui.clone();
+    let ctx_cl = ctx.clone();
+    ui.borrow().repo.disc_close_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_cl);
+        let (num, body) = {
+            let w = ui_cl.borrow();
+            (
+                parse_num(&w.repo.disc_num.text()),
+                w.repo.disc_body.text().to_string(),
+            )
+        };
+        let Some(num) = num else {
+            set_disc_status(&ui_cl, "Укажите номер обсуждения");
+            return;
+        };
+        let ui_c = ui_cl.clone();
+        let ctx_c = ctx_cl.clone();
+        let detail = format!("Закрыть обсуждение #{num}?");
+        let id_c = id.clone();
+        let body_c = body.clone();
+        ask_confirm(&ui_cl, "Закрыть обсуждение?", &detail, move || {
+            set_disc_status(&ui_c, "Закрытие…");
+            run_misc_tool(&ctx_c, "discussions", move |c| {
+                let comment = if body_c.trim().is_empty() {
+                    None
+                } else {
+                    Some(body_c.as_str())
+                };
+                c.discussion_close(kind, &id_c, num, comment)
+                    .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    // Reopen
+    let ui_ro = ui.clone();
+    let ctx_ro = ctx.clone();
+    ui.borrow().repo.disc_reopen_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_ro);
+        let (num, body) = {
+            let w = ui_ro.borrow();
+            (
+                parse_num(&w.repo.disc_num.text()),
+                w.repo.disc_body.text().to_string(),
+            )
+        };
+        let Some(num) = num else {
+            set_disc_status(&ui_ro, "Укажите номер обсуждения");
+            return;
+        };
+        set_disc_status(&ui_ro, "Открытие…");
+        run_misc_tool(&ctx_ro, "discussions", move |c| {
+            let comment = if body.trim().is_empty() {
+                None
+            } else {
+                Some(body.as_str())
+            };
+            c.discussion_reopen(kind, &id, num, comment)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Rename
+    let ui_rn = ui.clone();
+    let ctx_rn = ctx.clone();
+    ui.borrow().repo.disc_rename_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_rn);
+        let (num, title) = {
+            let w = ui_rn.borrow();
+            (
+                parse_num(&w.repo.disc_num.text()),
+                w.repo.disc_title.text().trim().to_string(),
+            )
+        };
+        let Some(num) = num else {
+            set_disc_status(&ui_rn, "Укажите номер обсуждения");
+            return;
+        };
+        if title.is_empty() {
+            set_disc_status(&ui_rn, "Введите новый заголовок");
+            return;
+        }
+        set_disc_status(&ui_rn, "Переименование…");
+        run_misc_tool(&ctx_rn, "discussions", move |c| {
+            c.discussion_rename(kind, &id, num, &title)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    // Merge
+    let ui_mg = ui.clone();
+    let ctx_mg = ctx.clone();
+    ui.borrow().repo.disc_merge_btn.connect_clicked(move |_| {
+        let (id, kind) = current_repo(&ui_mg);
+        let (num, body) = {
+            let w = ui_mg.borrow();
+            (
+                parse_num(&w.repo.disc_num.text()),
+                w.repo.disc_body.text().to_string(),
+            )
+        };
+        let Some(num) = num else {
+            set_disc_status(&ui_mg, "Укажите номер обсуждения");
+            return;
+        };
+        let ui_c = ui_mg.clone();
+        let ctx_c = ctx_mg.clone();
+        let detail = format!("Слить pull request #{num}?");
+        let id_c = id.clone();
+        ask_confirm(&ui_mg, "Слить PR?", &detail, move || {
+            set_disc_status(&ui_c, "Слияние…");
+            run_misc_tool(&ctx_c, "discussions", move |c| {
+                let comment = if body.trim().is_empty() {
+                    None
+                } else {
+                    Some(body.as_str())
+                };
+                c.discussion_merge(kind, &id_c, num, comment)
+                    .map_err(|e| e.to_string())
+            });
+        });
+    });
+}
+
+/// Collections page handlers.
+fn wire_collections(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().collections.list_btn.connect_clicked(move |_| {
+        let (owner, item, sort, limit) = {
+            let w = ui_l.borrow();
+            let c = &w.collections;
+            let sort_id = c.sort.active_id().map(|s| s.to_string()).unwrap_or_default();
+            (
+                c.owner.text().trim().to_string(),
+                c.item_id.text().trim().to_string(),
+                if sort_id.is_empty() { None } else { Some(sort_id) },
+                c.limit.value().round() as u32,
+            )
+        };
+        collections_page::set_result(&ui_l.borrow().collections, "Список…", "");
+        let owner_opt = if owner.is_empty() { None } else { Some(owner) };
+        let item_opt = if item.is_empty() { None } else { Some(item) };
+        run_misc_tool(&ctx_l, "collections", move |c| {
+            c.collections_list(owner_opt.as_deref(), item_opt.as_deref(), sort.as_deref(), limit)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().collections.info_btn.connect_clicked(move |_| {
+        let slug = { ui_i.borrow().collections.slug.text().trim().to_string() };
+        if slug.is_empty() {
+            return;
+        }
+        collections_page::set_result(&ui_i.borrow().collections, "Инфо…", "");
+        run_misc_tool(&ctx_i, "collections", move |c| {
+            c.collection_info(&slug).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_cr = ui.clone();
+    let ctx_cr = ctx.clone();
+    ui.borrow().collections.create_btn.connect_clicked(move |_| {
+        let (title, namespace, desc, private) = {
+            let w = ui_cr.borrow();
+            let c = &w.collections;
+            (
+                c.title.text().trim().to_string(),
+                c.owner.text().trim().to_string(),
+                c.description.text().trim().to_string(),
+                c.private_check.is_active(),
+            )
+        };
+        if title.is_empty() {
+            return;
+        }
+        collections_page::set_result(&ui_cr.borrow().collections, "Создание…", "");
+        let ns = if namespace.is_empty() { None } else { Some(namespace) };
+        let d = if desc.is_empty() { None } else { Some(desc) };
+        run_misc_tool(&ctx_cr, "collections", move |c| {
+            c.collection_create(&title, ns.as_deref(), d.as_deref(), private)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_up = ui.clone();
+    let ctx_up = ctx.clone();
+    ui.borrow().collections.update_btn.connect_clicked(move |_| {
+        let (slug, title, desc, private) = {
+            let w = ui_up.borrow();
+            let c = &w.collections;
+            (
+                c.slug.text().trim().to_string(),
+                c.title.text().trim().to_string(),
+                c.description.text().trim().to_string(),
+                c.private_check.is_active(),
+            )
+        };
+        if slug.is_empty() {
+            return;
+        }
+        collections_page::set_result(&ui_up.borrow().collections, "Обновление…", "");
+        let t = if title.is_empty() { None } else { Some(title) };
+        let d = if desc.is_empty() { None } else { Some(desc) };
+        run_misc_tool(&ctx_up, "collections", move |c| {
+            c.collection_update(&slug, t.as_deref(), d.as_deref(), private)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_del = ui.clone();
+    let ctx_del = ctx.clone();
+    ui.borrow().collections.delete_btn.connect_clicked(move |_| {
+        let slug = { ui_del.borrow().collections.slug.text().trim().to_string() };
+        if slug.is_empty() {
+            return;
+        }
+        let ui_c = ui_del.clone();
+        let ctx_c = ctx_del.clone();
+        let detail = format!("Удалить коллекцию {slug}?");
+        let slug_c = slug.clone();
+        ask_confirm(&ui_del, "Удалить коллекцию?", &detail, move || {
+            collections_page::set_result(&ui_c.borrow().collections, "Удаление…", "");
+            run_misc_tool(&ctx_c, "collections", move |c| {
+                c.collection_delete(&slug_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_add = ui.clone();
+    let ctx_add = ctx.clone();
+    ui.borrow().collections.add_item_btn.connect_clicked(move |_| {
+        let (slug, item_id, item_type, note) = {
+            let w = ui_add.borrow();
+            let c = &w.collections;
+            (
+                c.slug.text().trim().to_string(),
+                c.item_id.text().trim().to_string(),
+                c.item_type.active_id().map(|s| s.to_string()).unwrap_or_else(|| "model".into()),
+                c.note.text().trim().to_string(),
+            )
+        };
+        if slug.is_empty() || item_id.is_empty() {
+            return;
+        }
+        collections_page::set_result(&ui_add.borrow().collections, "Добавление…", "");
+        let n = if note.is_empty() { None } else { Some(note) };
+        run_misc_tool(&ctx_add, "collections", move |c| {
+            c.collection_add_item(&slug, &item_id, &item_type, n.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_upd = ui.clone();
+    let ctx_upd = ctx.clone();
+    ui.borrow().collections.update_item_btn.connect_clicked(move |_| {
+        let (slug, obj_id, note, pos_raw) = {
+            let w = ui_upd.borrow();
+            let c = &w.collections;
+            (
+                c.slug.text().trim().to_string(),
+                c.item_object_id.text().trim().to_string(),
+                c.note.text().trim().to_string(),
+                c.position.text().trim().to_string(),
+            )
+        };
+        if slug.is_empty() || obj_id.is_empty() {
+            return;
+        }
+        let pos = if pos_raw.is_empty() { None } else { pos_raw.parse::<i64>().ok() };
+        let n = if note.is_empty() { None } else { Some(note) };
+        collections_page::set_result(&ui_upd.borrow().collections, "Обновление item…", "");
+        run_misc_tool(&ctx_upd, "collections", move |c| {
+            c.collection_update_item(&slug, &obj_id, n.as_deref(), pos)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_di = ui.clone();
+    let ctx_di = ctx.clone();
+    ui.borrow().collections.delete_item_btn.connect_clicked(move |_| {
+        let (slug, obj_id) = {
+            let w = ui_di.borrow();
+            let c = &w.collections;
+            (
+                c.slug.text().trim().to_string(),
+                c.item_object_id.text().trim().to_string(),
+            )
+        };
+        if slug.is_empty() || obj_id.is_empty() {
+            return;
+        }
+        let ui_c = ui_di.clone();
+        let ctx_c = ctx_di.clone();
+        let detail = format!("Удалить item {obj_id} из {slug}?");
+        ask_confirm(&ui_di, "Удалить item?", &detail, move || {
+            collections_page::set_result(&ui_c.borrow().collections, "Удаление item…", "");
+            run_misc_tool(&ctx_c, "collections", move |c| {
+                c.collection_delete_item(&slug, &obj_id).map_err(|e| e.to_string())
+            });
+        });
+    });
+}
+
+/// Webhooks page handlers.
+fn wire_webhooks(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().webhooks.list_btn.connect_clicked(move |_| {
+        webhooks_page::set_result(&ui_l.borrow().webhooks, "Список…", "");
+        run_misc_tool(&ctx_l, "webhooks", |c| {
+            c.webhooks_list().map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().webhooks.info_btn.connect_clicked(move |_| {
+        let id = { ui_i.borrow().webhooks.id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        webhooks_page::set_result(&ui_i.borrow().webhooks, "Инфо…", "");
+        run_misc_tool(&ctx_i, "webhooks", move |c| {
+            c.webhook_info(&id).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_cr = ui.clone();
+    let ctx_cr = ctx.clone();
+    ui.borrow().webhooks.create_btn.connect_clicked(move |_| {
+        let (url, watch, domain, secret) = {
+            let w = ui_cr.borrow();
+            let wh = &w.webhooks;
+            (
+                wh.url.text().trim().to_string(),
+                wh.watch.text().trim().to_string(),
+                wh.domain.active_id().map(|s| s.to_string()).unwrap_or_else(|| "repo".into()),
+                wh.secret.text().trim().to_string(),
+            )
+        };
+        webhooks_page::set_result(&ui_cr.borrow().webhooks, "Создание…", "");
+        let u = if url.is_empty() { None } else { Some(url) };
+        let wv = if watch.is_empty() { None } else { Some(watch) };
+        let d = if domain.is_empty() { None } else { Some(domain) };
+        let s = if secret.is_empty() { None } else { Some(secret) };
+        run_misc_tool(&ctx_cr, "webhooks", move |c| {
+            c.webhook_create(u.as_deref(), wv.as_deref(), d.as_deref(), s.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_up = ui.clone();
+    let ctx_up = ctx.clone();
+    ui.borrow().webhooks.update_btn.connect_clicked(move |_| {
+        let (id, url, watch, domain, secret) = {
+            let w = ui_up.borrow();
+            let wh = &w.webhooks;
+            (
+                wh.id.text().trim().to_string(),
+                wh.url.text().trim().to_string(),
+                wh.watch.text().trim().to_string(),
+                wh.domain.active_id().map(|s| s.to_string()).unwrap_or_else(|| "repo".into()),
+                wh.secret.text().trim().to_string(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        webhooks_page::set_result(&ui_up.borrow().webhooks, "Обновление…", "");
+        let u = if url.is_empty() { None } else { Some(url) };
+        let wv = if watch.is_empty() { None } else { Some(watch) };
+        let d = if domain.is_empty() { None } else { Some(domain) };
+        let s = if secret.is_empty() { None } else { Some(secret) };
+        run_misc_tool(&ctx_up, "webhooks", move |c| {
+            c.webhook_update(&id, u.as_deref(), wv.as_deref(), d.as_deref(), s.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_del = ui.clone();
+    let ctx_del = ctx.clone();
+    ui.borrow().webhooks.delete_btn.connect_clicked(move |_| {
+        let id = { ui_del.borrow().webhooks.id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_del.clone();
+        let ctx_c = ctx_del.clone();
+        let detail = format!("Удалить вебхук {id}?");
+        let id_c = id.clone();
+        ask_confirm(&ui_del, "Удалить вебхук?", &detail, move || {
+            webhooks_page::set_result(&ui_c.borrow().webhooks, "Удаление…", "");
+            run_misc_tool(&ctx_c, "webhooks", move |c| {
+                c.webhook_delete(&id_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    for enable in [true, false] {
+        let ui_e = ui.clone();
+        let ctx_e = ctx.clone();
+        let btn = if enable {
+            ui.borrow().webhooks.enable_btn.clone()
+        } else {
+            ui.borrow().webhooks.disable_btn.clone()
+        };
+        btn.connect_clicked(move |_| {
+            let id = { ui_e.borrow().webhooks.id.text().trim().to_string() };
+            if id.is_empty() {
+                return;
+            }
+            webhooks_page::set_result(
+                &ui_e.borrow().webhooks,
+                if enable { "Включение…" } else { "Выключение…" },
+                "",
+            );
+            run_misc_tool(&ctx_e, "webhooks", move |c| {
+                c.webhook_set_enabled(&id, enable).map_err(|e| e.to_string())
+            });
+        });
+    }
+}
+
+/// Papers page handlers.
+fn wire_papers(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().papers.list_btn.connect_clicked(move |_| {
+        let (date, week, month, submitter, sort, limit) = {
+            let w = ui_l.borrow();
+            let p = &w.papers;
+            let sort_id = p.sort.active_id().map(|s| s.to_string()).unwrap_or_default();
+            (
+                p.date.text().trim().to_string(),
+                p.week.text().trim().to_string(),
+                p.month.text().trim().to_string(),
+                p.submitter.text().trim().to_string(),
+                if sort_id.is_empty() { None } else { Some(sort_id) },
+                p.limit.value().round() as u32,
+            )
+        };
+        papers_page::set_result(&ui_l.borrow().papers, "Список статей…", "");
+        let d = if date.is_empty() { None } else { Some(date) };
+        let wk = if week.is_empty() { None } else { Some(week) };
+        let mo = if month.is_empty() { None } else { Some(month) };
+        let sub = if submitter.is_empty() { None } else { Some(submitter) };
+        run_misc_tool(&ctx_l, "papers", move |c| {
+            c.papers_list(d.as_deref(), wk.as_deref(), mo.as_deref(), sub.as_deref(), sort.as_deref(), limit)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_s = ui.clone();
+    let ctx_s = ctx.clone();
+    ui.borrow().papers.search_btn.connect_clicked(move |_| {
+        let (query, limit) = {
+            let w = ui_s.borrow();
+            (
+                w.papers.query.text().trim().to_string(),
+                w.papers.limit.value().round() as u32,
+            )
+        };
+        if query.is_empty() {
+            return;
+        }
+        papers_page::set_result(&ui_s.borrow().papers, "Поиск…", "");
+        run_misc_tool(&ctx_s, "papers", move |c| {
+            c.papers_search(&query, limit).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().papers.info_btn.connect_clicked(move |_| {
+        let id = { ui_i.borrow().papers.paper_id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        papers_page::set_result(&ui_i.borrow().papers, "Инфо…", "");
+        run_misc_tool(&ctx_i, "papers", move |c| {
+            c.paper_info(&id).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_r = ui.clone();
+    let ctx_r = ctx.clone();
+    ui.borrow().papers.read_btn.connect_clicked(move |_| {
+        let id = { ui_r.borrow().papers.paper_id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let key = format!("paper-{id}");
+        let window = ui_r.borrow().window.clone();
+        readme_view::show_loading(&window, &key);
+        let evt_tx = ctx_r.borrow().evt_tx.clone();
+        let client = client_for(&ctx_r);
+        std::thread::spawn(move || {
+            let res = client.paper_read(&id).map_err(|e| e.to_string());
+            let _ = evt_tx.send(UiEvent::PaperReadDone(key, res));
+        });
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
@@ -1746,6 +2407,30 @@ fn handle_ui_event(
                 }
             }
         }
+        UiEvent::MiscToolDone(tag, result) => {
+            let w = ui.borrow();
+            let (ok, err) = match &result {
+                Ok(text) => ("Готово".to_string(), text.clone()),
+                Err(e) => ("Ошибка".to_string(), e.clone()),
+            };
+            match tag.as_str() {
+                "discussions" => repo_page::set_disc_result(&w.repo, &err),
+                "collections" => collections_page::set_result(&w.collections, &ok, &err),
+                "webhooks" => webhooks_page::set_result(&w.webhooks, &ok, &err),
+                "papers" => papers_page::set_result(&w.papers, &ok, &err),
+                _ => {}
+            }
+        }
+        UiEvent::PaperReadDone(key, result) => match result {
+            Ok(text) => {
+                let blocks = crate::md::parse(&text, "");
+                readme_view::set_markdown(&key, &blocks);
+            }
+            Err(e) => {
+                log::op("PAPER", &format!("ошибка чтения: {e}"));
+                readme_view::set_error(&key, &e);
+            }
+        },
         UiEvent::SearchStarted(_, _) => {}
         // События менеджера обрабатываются синхронно в tick — этот arm не используется.
         UiEvent::DownloadEvent(_) => {}

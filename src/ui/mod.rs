@@ -27,3 +27,6 @@ pub fn on_double_click<W: IsA<gtk4::Widget>, F: Fn() + 'static>(widget: &W, acti
 }
 pub mod datasets_page;
 pub mod spaces_page;
+pub mod collections_page;
+pub mod webhooks_page;
+pub mod papers_page;
