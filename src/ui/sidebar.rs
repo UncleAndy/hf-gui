@@ -19,7 +19,7 @@ pub fn build(stack: &Stack) -> Box {
     title.add_css_class("sidebar-title");
     bar.append(&title);
 
-    let items: [(&str, &str); 14] = [
+    let items: [(&str, &str); 16] = [
         ("Каталог", "catalog"),
         ("Поиск", "search"),
         ("Датасеты", "datasets"),
@@ -30,6 +30,8 @@ pub fn build(stack: &Stack) -> Box {
         ("Jobs", "jobs"),
         ("Endpoints", "endpoints"),
         ("Бакеты", "buckets"),
+        ("Кэш", "cache"),
+        ("Репозитории", "repos"),
         ("Загрузки", "downloads"),
         ("Выгрузки", "uploads"),
         ("CLI", "meta"),

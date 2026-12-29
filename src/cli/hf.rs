@@ -1628,6 +1628,337 @@ impl HfClient {
         )
     }
 
+    pub fn cache_ls(
+        &self,
+        cache_dir: Option<&str>,
+        filter: Option<&str>,
+        sort: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["cache".into(), "ls".into()];
+        Self::add_endpoint_opt(&mut args, "--cache-dir", cache_dir);
+        Self::add_endpoint_opt(&mut args, "--filter", filter);
+        Self::add_endpoint_opt(&mut args, "--sort", sort);
+        if let Some(n) = limit {
+            args.push("--limit".into());
+            args.push(n.to_string());
+        }
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn cache_rm(
+        &self,
+        targets: &[String],
+        cache_dir: Option<&str>,
+        dry_run: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["cache".into(), "rm".into()];
+        for t in targets {
+            if !t.trim().is_empty() {
+                args.push(t.trim().into());
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--cache-dir", cache_dir);
+        if dry_run {
+            args.push("--dry-run".into());
+        } else {
+            args.push("-y".into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn cache_verify(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        revision: Option<&str>,
+        cache_dir: Option<&str>,
+        local_dir: Option<&str>,
+        fail_missing: bool,
+        fail_extra: bool,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec![
+            "cache".into(),
+            "verify".into(),
+            repo_id.trim().into(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        Self::add_endpoint_opt(&mut args, "--revision", revision);
+        Self::add_endpoint_opt(&mut args, "--cache-dir", cache_dir);
+        Self::add_endpoint_opt(&mut args, "--local-dir", local_dir);
+        if fail_missing {
+            args.push("--fail-on-missing-files".into());
+        }
+        if fail_extra {
+            args.push("--fail-on-extra-files".into());
+        }
+        self.args_json(&args, Duration::from_secs(120))
+    }
+
+    pub fn auth_list(&self) -> Result<serde_json::Value, HfError> {
+        self.args_json(&["auth".into(), "list".into()], Duration::from_secs(30))
+    }
+
+    pub fn auth_whoami(&self) -> Result<serde_json::Value, HfError> {
+        self.args_json(&["auth".into(), "whoami".into()], Duration::from_secs(30))
+    }
+
+    pub fn auth_login(
+        &self,
+        token: &str,
+        add_to_git_credential: bool,
+        force: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["auth".into(), "login".into()];
+        if !token.trim().is_empty() {
+            args.push("--token".into());
+            args.push(token.trim().into());
+        }
+        if add_to_git_credential {
+            args.push("--add-to-git-credential".into());
+        }
+        if force {
+            args.push("--force".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn auth_logout(&self, token_name: Option<&str>) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["auth".into(), "logout".into()];
+        Self::add_endpoint_opt(&mut args, "--token-name", token_name);
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn auth_switch(
+        &self,
+        token_name: &str,
+        add_to_git_credential: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["auth".into(), "switch".into()];
+        if !token_name.trim().is_empty() {
+            args.push("--token-name".into());
+            args.push(token_name.trim().into());
+        }
+        if add_to_git_credential {
+            args.push("--add-to-git-credential".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn repos_create(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        space_sdk: Option<&str>,
+        private: bool,
+        public: bool,
+        protected: bool,
+        exist_ok: bool,
+        region: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "repos".into(),
+            "create".into(),
+            repo_id.trim().into(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        Self::add_endpoint_opt(&mut args, "--space-sdk", space_sdk);
+        if private {
+            args.push("--private".into());
+        }
+        if public {
+            args.push("--public".into());
+        }
+        if protected {
+            args.push("--protected".into());
+        }
+        if exist_ok {
+            args.push("--exist-ok".into());
+        }
+        Self::add_endpoint_opt(&mut args, "--region", region);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn repos_delete(&self, repo_id: &str, repo_type: RepoType) -> Result<String, HfError> {
+        self.args_text(
+            &[
+                "repos".into(),
+                "delete".into(),
+                repo_id.trim().into(),
+                "--type".into(),
+                repo_type.as_str().into(),
+                "-y".into(),
+            ],
+            Duration::from_secs(60),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn repos_delete_files(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        patterns: &[String],
+        revision: Option<&str>,
+        commit_message: Option<&str>,
+        commit_description: Option<&str>,
+        create_pr: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "repos".into(),
+            "delete-files".into(),
+            repo_id.trim().into(),
+        ];
+        for p in patterns {
+            if !p.trim().is_empty() {
+                args.push(p.trim().into());
+            }
+        }
+        args.push("--type".into());
+        args.push(repo_type.as_str().into());
+        Self::add_endpoint_opt(&mut args, "--revision", revision);
+        Self::add_endpoint_opt(&mut args, "--commit-message", commit_message);
+        Self::add_endpoint_opt(&mut args, "--commit-description", commit_description);
+        if create_pr {
+            args.push("--create-pr".into());
+        }
+        self.args_text(&args, Duration::from_secs(90))
+    }
+
+    pub fn repos_settings(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        gated: Option<&str>,
+        private: bool,
+        public: bool,
+        protected: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "repos".into(),
+            "settings".into(),
+            repo_id.trim().into(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        Self::add_endpoint_opt(&mut args, "--gated", gated);
+        if private {
+            args.push("--private".into());
+        }
+        if public {
+            args.push("--public".into());
+        }
+        if protected {
+            args.push("--protected".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn repo_branch_create(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        branch: &str,
+        revision: Option<&str>,
+        exist_ok: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "repos".into(),
+            "branch".into(),
+            "create".into(),
+            repo_id.trim().into(),
+            branch.trim().into(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        Self::add_endpoint_opt(&mut args, "--revision", revision);
+        if exist_ok {
+            args.push("--exist-ok".into());
+        }
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn repo_branch_delete(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        branch: &str,
+    ) -> Result<String, HfError> {
+        self.args_text(
+            &[
+                "repos".into(),
+                "branch".into(),
+                "delete".into(),
+                repo_id.trim().into(),
+                branch.trim().into(),
+                "--type".into(),
+                repo_type.as_str().into(),
+            ],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn repo_tag_create(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        tag: &str,
+        revision: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "repos".into(),
+            "tag".into(),
+            "create".into(),
+            repo_id.trim().into(),
+            tag.trim().into(),
+            "--type".into(),
+            repo_type.as_str().into(),
+        ];
+        Self::add_endpoint_opt(&mut args, "--revision", revision);
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn repo_tag_delete(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+        tag: &str,
+    ) -> Result<String, HfError> {
+        self.args_text(
+            &[
+                "repos".into(),
+                "tag".into(),
+                "delete".into(),
+                repo_id.trim().into(),
+                tag.trim().into(),
+                "--type".into(),
+                repo_type.as_str().into(),
+            ],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn repo_tag_list(
+        &self,
+        repo_id: &str,
+        repo_type: RepoType,
+    ) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &[
+                "repos".into(),
+                "tag".into(),
+                "ls".into(),
+                repo_id.trim().into(),
+                "--type".into(),
+                repo_type.as_str().into(),
+            ],
+            Duration::from_secs(30),
+        )
+    }
+
     pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);

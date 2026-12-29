@@ -34,3 +34,5 @@ pub mod jobs_page;
 pub mod endpoints_page;
 pub mod buckets_page;
 pub mod meta_page;
+pub mod cache_page;
+pub mod repos_page;

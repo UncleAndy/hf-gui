@@ -25,7 +25,7 @@ use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{buckets_page, catalog_page, collections_page, datasets_page, downloads_page, endpoints_page, jobs_page, meta_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
+use crate::ui::{buckets_page, cache_page, catalog_page, collections_page, datasets_page, downloads_page, endpoints_page, jobs_page, meta_page, papers_page, readme_view, repo_page, repos_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -45,6 +45,8 @@ struct Ui {
     endpoints: endpoints_page::EndpointsWidgets,
     buckets: buckets_page::BucketsWidgets,
     meta: meta_page::MetaWidgets,
+    cache: cache_page::CacheWidgets,
+    repos: repos_page::ReposWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
     repo_current_type: Rc<std::cell::RefCell<RepoType>>,
@@ -153,6 +155,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (endpoints_root, endpoints_w) = endpoints_page::build();
     let (buckets_root, buckets_w) = buckets_page::build();
     let (meta_root, meta_w) = meta_page::build();
+    let (cache_root, cache_w) = cache_page::build();
+    let (repos_root, repos_w) = repos_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
@@ -169,6 +173,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     stack.add_named(&endpoints_root, Some("endpoints"));
     stack.add_named(&buckets_root, Some("buckets"));
     stack.add_named(&meta_root, Some("meta"));
+    stack.add_named(&cache_root, Some("cache"));
+    stack.add_named(&repos_root, Some("repos"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -211,6 +217,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         endpoints: endpoints_w,
         buckets: buckets_w,
         meta: meta_w,
+        cache: cache_w,
+        repos: repos_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
         repo_current_type: Rc::new(std::cell::RefCell::new(RepoType::Model)),
@@ -244,6 +252,8 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_endpoints(&ui.clone(), &ctx.clone());
     wire_buckets(&ui.clone(), &ctx.clone());
     wire_meta(&ui.clone(), &ctx.clone());
+    wire_cache(&ui.clone(), &ctx.clone());
+    wire_repos(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -283,7 +293,7 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
                 render_uploads(&ctx_c, &ui_c);
             }
             "datasets" | "spaces" | "collections" | "webhooks" | "papers" | "jobs"
-            | "endpoints" | "buckets" | "meta" => {}
+            | "endpoints" | "buckets" | "meta" | "cache" | "repos" => {}
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
             }
@@ -2630,6 +2640,397 @@ fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
     });
 }
 
+fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().cache.cache_ls_btn.connect_clicked(move |_| {
+        let (dir, filter, sort, limit) = {
+            let w = ui_l.borrow();
+            let c = &w.cache;
+            let s = c.sort.active_id().map(|x| x.to_string()).unwrap_or_default();
+            (
+                c.cache_dir.text().trim().to_string(),
+                c.filter.text().trim().to_string(),
+                if s.is_empty() { None } else { Some(s) },
+                c.limit.value().round() as u32,
+            )
+        };
+        cache_page::set_result(&ui_l.borrow().cache, "cache ls…", "");
+        let d = if dir.is_empty() { None } else { Some(dir) };
+        let f = if filter.is_empty() { None } else { Some(filter) };
+        run_misc_tool(&ctx_l, "cache", move |c| {
+            c.cache_ls(d.as_deref(), f.as_deref(), sort.as_deref(), Some(limit))
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_r = ui.clone();
+    let ctx_r = ctx.clone();
+    ui.borrow().cache.cache_rm_btn.connect_clicked(move |_| {
+        let (dir, targets, dry) = {
+            let w = ui_r.borrow();
+            let c = &w.cache;
+            (
+                c.cache_dir.text().trim().to_string(),
+                split_csv(&c.targets.text()),
+                c.dry_run.is_active(),
+            )
+        };
+        if targets.is_empty() {
+            cache_page::set_result(&ui_r.borrow().cache, "Укажите targets для rm", "");
+            return;
+        }
+        let ui_c = ui_r.clone();
+        let ctx_c = ctx_r.clone();
+        let run = move || {
+            cache_page::set_result(&ui_c.borrow().cache, "cache rm…", "");
+            let d = if dir.is_empty() { None } else { Some(dir.clone()) };
+            let targets = targets.clone();
+            run_misc_tool(&ctx_c, "cache", move |c| {
+                c.cache_rm(&targets, d.as_deref(), dry).map_err(|e| e.to_string())
+            });
+        };
+        if dry {
+            run();
+        } else {
+            ask_confirm(&ui_r, "Удалить из кэша?", "Файлы будут удалены из HF-кэша.", run);
+        }
+    });
+
+    let ui_v = ui.clone();
+    let ctx_v = ctx.clone();
+    ui.borrow().cache.cache_verify_btn.connect_clicked(move |_| {
+        let (id, kind, revision, local, cache_dir, fm, fe) = {
+            let w = ui_v.borrow();
+            let c = &w.cache;
+            (
+                c.verify_repo.text().trim().to_string(),
+                RepoType::from_id(
+                    c.verify_type
+                        .active_id()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "model".into())
+                        .as_str(),
+                ),
+                c.revision.text().trim().to_string(),
+                c.local_dir.text().trim().to_string(),
+                c.cache_dir.text().trim().to_string(),
+                c.fail_missing.is_active(),
+                c.fail_extra.is_active(),
+            )
+        };
+        if id.is_empty() {
+            cache_page::set_result(&ui_v.borrow().cache, "Укажите repo id для verify", "");
+            return;
+        }
+        cache_page::set_result(&ui_v.borrow().cache, "cache verify…", "");
+        let rev = if revision.is_empty() { None } else { Some(revision) };
+        let loc = if local.is_empty() { None } else { Some(local) };
+        let cd = if cache_dir.is_empty() { None } else { Some(cache_dir) };
+        run_misc_tool(&ctx_v, "cache", move |c| {
+            c.cache_verify(&id, kind, rev.as_deref(), cd.as_deref(), loc.as_deref(), fm, fe)
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_al = ui.clone();
+    let ctx_al = ctx.clone();
+    ui.borrow().cache.auth_list_btn.connect_clicked(move |_| {
+        cache_page::set_result(&ui_al.borrow().cache, "auth list…", "");
+        run_misc_tool(&ctx_al, "cache", |c| {
+            c.auth_list().map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_lo = ui.clone();
+    let ctx_lo = ctx.clone();
+    ui.borrow().cache.auth_login_btn.connect_clicked(move |_| {
+        let (token, add, force) = {
+            let w = ui_lo.borrow();
+            let c = &w.cache;
+            (
+                c.token.text().trim().to_string(),
+                c.add_git.is_active(),
+                c.force.is_active(),
+            )
+        };
+        if token.is_empty() {
+            cache_page::set_result(&ui_lo.borrow().cache, "Введите HF token", "");
+            return;
+        }
+        ui_lo.borrow().cache.token.set_text("");
+        cache_page::set_result(&ui_lo.borrow().cache, "auth login…", "");
+        run_misc_tool(&ctx_lo, "cache", move |c| {
+            c.auth_login(&token, add, force).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_ao = ui.clone();
+    let ctx_ao = ctx.clone();
+    ui.borrow().cache.auth_logout_btn.connect_clicked(move |_| {
+        let name = { ui_ao.borrow().cache.token_name.text().trim().to_string() };
+        cache_page::set_result(&ui_ao.borrow().cache, "auth logout…", "");
+        let n = if name.is_empty() { None } else { Some(name) };
+        run_misc_tool(&ctx_ao, "cache", move |c| {
+            c.auth_logout(n.as_deref()).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_as = ui.clone();
+    let ctx_as = ctx.clone();
+    ui.borrow().cache.auth_switch_btn.connect_clicked(move |_| {
+        let (name, add) = {
+            let w = ui_as.borrow();
+            let c = &w.cache;
+            (
+                c.token_name.text().trim().to_string(),
+                c.add_git.is_active(),
+            )
+        };
+        if name.is_empty() {
+            cache_page::set_result(&ui_as.borrow().cache, "Укажите token name", "");
+            return;
+        }
+        cache_page::set_result(&ui_as.borrow().cache, "auth switch…", "");
+        run_misc_tool(&ctx_as, "cache", move |c| {
+            c.auth_switch(&name, add).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_aw = ui.clone();
+    let ctx_aw = ctx.clone();
+    ui.borrow().cache.auth_whoami_btn.connect_clicked(move |_| {
+        cache_page::set_result(&ui_aw.borrow().cache, "auth whoami…", "");
+        run_misc_tool(&ctx_aw, "cache", |c| {
+            c.auth_whoami().map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+}
+
+fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let read = |ui: &Rc<std::cell::RefCell<Ui>>| -> (String, RepoType) {
+        let w = ui.borrow();
+        let r = &w.repos;
+        let id = r.repo_id.text().trim().to_string();
+        let kind = RepoType::from_id(
+            r.repo_type
+                .active_id()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "model".into())
+                .as_str(),
+        );
+        (id, kind)
+    };
+
+    let ui_cr = ui.clone();
+    let ctx_cr = ctx.clone();
+    ui.borrow().repos.create_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_cr);
+        let (sdk, region, private, public, protected, exist_ok) = {
+            let w = ui_cr.borrow();
+            let r = &w.repos;
+            let reg = r.region.active_id().map(|s| s.to_string()).unwrap_or_default();
+            (
+                r.space_sdk.text().trim().to_string(),
+                if reg.is_empty() { None } else { Some(reg) },
+                r.private.is_active(),
+                r.public.is_active(),
+                r.protected.is_active(),
+                r.exist_ok.is_active(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_cr.borrow().repos, "create…", "");
+        let sdk_o = if sdk.is_empty() { None } else { Some(sdk) };
+        run_misc_tool(&ctx_cr, "repos", move |c| {
+            c.repos_create(&id, kind, sdk_o.as_deref(), private, public, protected, exist_ok, region.as_deref())
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_del = ui.clone();
+    let ctx_del = ctx.clone();
+    ui.borrow().repos.delete_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_del);
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_del.clone();
+        let ctx_c = ctx_del.clone();
+        let detail = format!("Удалить репозиторий {id} ({})?", kind.as_str());
+        let id_c = id.clone();
+        ask_confirm(&ui_del, "Удалить репозиторий?", &detail, move || {
+            repos_page::set_result(&ui_c.borrow().repos, "delete…", "");
+            run_misc_tool(&ctx_c, "repos", move |c| {
+                c.repos_delete(&id_c, kind).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_st = ui.clone();
+    let ctx_st = ctx.clone();
+    ui.borrow().repos.settings_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_st);
+        let (gated, private, public, protected) = {
+            let w = ui_st.borrow();
+            let r = &w.repos;
+            let g = r.gated.active_id().map(|s| s.to_string()).unwrap_or_default();
+            (
+                if g.is_empty() { None } else { Some(g) },
+                r.private.is_active(),
+                r.public.is_active(),
+                r.protected.is_active(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_st.borrow().repos, "settings…", "");
+        run_misc_tool(&ctx_st, "repos", move |c| {
+            c.repos_settings(&id, kind, gated.as_deref(), private, public, protected)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_df = ui.clone();
+    let ctx_df = ctx.clone();
+    ui.borrow().repos.delete_files_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_df);
+        let (patterns, revision, msg, desc, pr) = {
+            let w = ui_df.borrow();
+            let r = &w.repos;
+            (
+                split_csv(&r.patterns.text()),
+                r.revision.text().trim().to_string(),
+                r.commit_message.text().trim().to_string(),
+                r.commit_description.text().trim().to_string(),
+                r.create_pr.is_active(),
+            )
+        };
+        if id.is_empty() || patterns.is_empty() {
+            return;
+        }
+        let ui_c = ui_df.clone();
+        let ctx_c = ctx_df.clone();
+        let detail = format!("Удалить файлы по шаблонам из {id}?");
+        let id_c = id.clone();
+        ask_confirm(&ui_df, "Удалить файлы?", &detail, move || {
+            repos_page::set_result(&ui_c.borrow().repos, "delete-files…", "");
+            let rev = if revision.is_empty() { None } else { Some(revision.clone()) };
+            let m = if msg.is_empty() { None } else { Some(msg.clone()) };
+            let d = if desc.is_empty() { None } else { Some(desc.clone()) };
+            let pats = patterns.clone();
+            let id_cc = id_c.clone();
+            run_misc_tool(&ctx_c, "repos", move |c| {
+                c.repos_delete_files(&id_cc, kind, &pats, rev.as_deref(), m.as_deref(), d.as_deref(), pr)
+                    .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_bc = ui.clone();
+    let ctx_bc = ctx.clone();
+    ui.borrow().repos.branch_create_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_bc);
+        let (branch, rev, ok) = {
+            let w = ui_bc.borrow();
+            let r = &w.repos;
+            (
+                r.branch.text().trim().to_string(),
+                r.revision.text().trim().to_string(),
+                r.exist_ok.is_active(),
+            )
+        };
+        if id.is_empty() || branch.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_bc.borrow().repos, "branch create…", "");
+        let rev_o = if rev.is_empty() { None } else { Some(rev) };
+        run_misc_tool(&ctx_bc, "repos", move |c| {
+            c.repo_branch_create(&id, kind, &branch, rev_o.as_deref(), ok)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_bd = ui.clone();
+    let ctx_bd = ctx.clone();
+    ui.borrow().repos.branch_delete_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_bd);
+        let branch = { ui_bd.borrow().repos.branch.text().trim().to_string() };
+        if id.is_empty() || branch.is_empty() {
+            return;
+        }
+        let ui_c = ui_bd.clone();
+        let ctx_c = ctx_bd.clone();
+        let detail = format!("Удалить ветку {branch} в {id}?");
+        ask_confirm(&ui_bd, "Удалить ветку?", &detail, move || {
+            repos_page::set_result(&ui_c.borrow().repos, "branch delete…", "");
+            let id_c = id.clone();
+            let branch_c = branch.clone();
+            run_misc_tool(&ctx_c, "repos", move |c| {
+                c.repo_branch_delete(&id_c, kind, &branch_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_tc = ui.clone();
+    let ctx_tc = ctx.clone();
+    ui.borrow().repos.tag_create_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_tc);
+        let (tag, rev) = {
+            let w = ui_tc.borrow();
+            let r = &w.repos;
+            (r.tag.text().trim().to_string(), r.revision.text().trim().to_string())
+        };
+        if id.is_empty() || tag.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_tc.borrow().repos, "tag create…", "");
+        let rev_o = if rev.is_empty() { None } else { Some(rev) };
+        run_misc_tool(&ctx_tc, "repos", move |c| {
+            c.repo_tag_create(&id, kind, &tag, rev_o.as_deref()).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_td = ui.clone();
+    let ctx_td = ctx.clone();
+    ui.borrow().repos.tag_delete_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_td);
+        let tag = { ui_td.borrow().repos.tag.text().trim().to_string() };
+        if id.is_empty() || tag.is_empty() {
+            return;
+        }
+        let ui_c = ui_td.clone();
+        let ctx_c = ctx_td.clone();
+        let detail = format!("Удалить тег {tag} в {id}?");
+        ask_confirm(&ui_td, "Удалить тег?", &detail, move || {
+            repos_page::set_result(&ui_c.borrow().repos, "tag delete…", "");
+            let id_c = id.clone();
+            let tag_c = tag.clone();
+            run_misc_tool(&ctx_c, "repos", move |c| {
+                c.repo_tag_delete(&id_c, kind, &tag_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_tl = ui.clone();
+    let ctx_tl = ctx.clone();
+    ui.borrow().repos.tag_list_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_tl);
+        if id.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_tl.borrow().repos, "tag list…", "");
+        run_misc_tool(&ctx_tl, "repos", move |c| {
+            c.repo_tag_list(&id, kind).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
@@ -3173,6 +3574,8 @@ fn handle_ui_event(
                 "endpoints" => endpoints_page::set_result(&w.endpoints, &ok, &err),
                 "buckets" => buckets_page::set_result(&w.buckets, &ok, &err),
                 "meta" => meta_page::set_result(&w.meta, &ok, &err),
+                "cache" => cache_page::set_result(&w.cache, &ok, &err),
+                "repos" => repos_page::set_result(&w.repos, &ok, &err),
                 _ => {}
             }
         }
