@@ -30,3 +30,6 @@ pub mod spaces_page;
 pub mod collections_page;
 pub mod webhooks_page;
 pub mod papers_page;
+pub mod jobs_page;
+pub mod endpoints_page;
+pub mod buckets_page;

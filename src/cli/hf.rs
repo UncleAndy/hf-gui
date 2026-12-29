@@ -1150,6 +1150,395 @@ impl HfClient {
         )
     }
 
+    fn capture_json_args(&self, args: &[String], timeout: Duration) -> Result<serde_json::Value, HfError> {
+        let mut cmd = self.cmd();
+        cmd.args(args);
+        let out = capture(cmd, timeout)?;
+        if out.code != 0 {
+            return Err(HfError::BadOutput(stderr_excerpt(&out)));
+        }
+        serde_json::from_str(out.stdout.trim()).map_err(|e| HfError::Parse(e.to_string()))
+    }
+
+    fn ns_flag(args: &mut Vec<String>, namespace: Option<&str>) {
+        if let Some(ns) = namespace.map(str::trim).filter(|n| !n.is_empty()) {
+            args.push("--namespace".into());
+            args.push(ns.into());
+        }
+    }
+
+    fn make_command_args(image: &str, command: &str) -> Vec<String> {
+        let mut v = vec![image.trim().to_string()];
+        for part in command.split_whitespace() {
+            if !part.is_empty() {
+                v.push(part.to_string());
+            }
+        }
+        v
+    }
+
+    pub fn jobs_ps(&self, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "ps".into(), "--format".into(), "json".into()];
+        Self::ns_flag(&mut args, namespace);
+        self.capture_json_args(&args, Duration::from_secs(30))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn jobs_run(
+        &self,
+        image: &str,
+        command: &str,
+        env_file: Option<&str>,
+        secrets_file: Option<&str>,
+        flavor: Option<&str>,
+        timeout: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "run".into()];
+        let img = image.trim();
+        if !img.is_empty() {
+            args.push(img.into());
+        }
+        args.extend(Self::make_command_args(img, command).into_iter().skip(1));
+        if let Some(f) = env_file.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--env-file".into());
+            args.push(f.into());
+        }
+        if let Some(f) = secrets_file.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--secrets-file".into());
+            args.push(f.into());
+        }
+        if let Some(f) = flavor.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--flavor".into());
+            args.push(f.into());
+        }
+        if let Some(t) = timeout.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--timeout".into());
+            args.push(t.into());
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_text(&args, Duration::from_secs(90))
+    }
+
+    pub fn jobs_inspect(&self, job_ids: &str, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "inspect".into()];
+        for id in job_ids.split(',') {
+            if !id.trim().is_empty() {
+                args.push(id.trim().into());
+            }
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn jobs_logs(
+        &self,
+        job_id: &str,
+        namespace: Option<&str>,
+        tail: Option<u32>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "logs".into(), job_id.trim().into()];
+        if let Some(n) = tail {
+            args.push("-n".into());
+            args.push(n.to_string());
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn jobs_cancel(&self, job_id: &str, namespace: Option<&str>) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "cancel".into(), job_id.trim().into()];
+        Self::ns_flag(&mut args, namespace);
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn jobs_stats(&self, job_ids: &str, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "stats".into()];
+        for id in job_ids.split(',') {
+            if !id.trim().is_empty() {
+                args.push(id.trim().into());
+            }
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_json(&args, Duration::from_secs(60))
+    }
+
+    pub fn jobs_hardware(&self) -> Result<String, HfError> {
+        self.args_text(&["jobs".into(), "hardware".into()], Duration::from_secs(30))
+    }
+
+    pub fn jobs_scheduled_ps(&self, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec![
+            "jobs".into(),
+            "scheduled".into(),
+            "ps".into(),
+            "--format".into(),
+            "json".into(),
+        ];
+        Self::ns_flag(&mut args, namespace);
+        self.capture_json_args(&args, Duration::from_secs(30))
+    }
+
+    pub fn jobs_scheduled_run(
+        &self,
+        schedule: &str,
+        image: &str,
+        command: &str,
+        flavor: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "scheduled".into(), "run".into(), schedule.trim().into()];
+        let img = image.trim();
+        if !img.is_empty() {
+            args.push(img.into());
+        }
+        args.extend(Self::make_command_args(img, command).into_iter().skip(1));
+        if let Some(f) = flavor.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--flavor".into());
+            args.push(f.into());
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn jobs_scheduled_action(
+        &self,
+        action: &str,
+        scheduled_id: &str,
+        namespace: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "jobs".into(),
+            "scheduled".into(),
+            action.into(),
+            scheduled_id.trim().into(),
+        ];
+        Self::ns_flag(&mut args, namespace);
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn endpoints_list(&self, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["endpoints".into(), "list".into()];
+        Self::ns_flag(&mut args, namespace);
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn endpoint_describe(&self, name: &str, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["endpoints".into(), "describe".into(), name.trim().into()];
+        Self::ns_flag(&mut args, namespace);
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn endpoints_catalog_list(&self) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["endpoints".into(), "catalog".into(), "list".into()],
+            Duration::from_secs(30),
+        )
+    }
+
+    fn add_endpoint_opt(args: &mut Vec<String>, flag: &str, val: Option<&str>) {
+        if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(flag.into());
+            args.push(v.into());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn endpoint_deploy(
+        &self,
+        name: &str,
+        namespace: Option<&str>,
+        repo: Option<&str>,
+        framework: Option<&str>,
+        accelerator: Option<&str>,
+        instance_size: Option<&str>,
+        instance_type: Option<&str>,
+        region: Option<&str>,
+        vendor: Option<&str>,
+        task: Option<&str>,
+        min_replica: Option<u32>,
+        max_replica: Option<u32>,
+        scale_to_zero_timeout: Option<u32>,
+        scaling_metric: Option<&str>,
+        scaling_threshold: Option<f64>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["endpoints".into(), "deploy".into(), name.trim().into()];
+        Self::add_endpoint_opt(&mut args, "--namespace", namespace);
+        Self::add_endpoint_opt(&mut args, "--repo", repo);
+        Self::add_endpoint_opt(&mut args, "--framework", framework);
+        Self::add_endpoint_opt(&mut args, "--accelerator", accelerator);
+        Self::add_endpoint_opt(&mut args, "--instance-size", instance_size);
+        Self::add_endpoint_opt(&mut args, "--instance-type", instance_type);
+        Self::add_endpoint_opt(&mut args, "--region", region);
+        Self::add_endpoint_opt(&mut args, "--vendor", vendor);
+        Self::add_endpoint_opt(&mut args, "--task", task);
+        for (flag, v) in [
+            ("--min-replica", min_replica.map(|x| x.to_string())),
+            ("--max-replica", max_replica.map(|x| x.to_string())),
+            ("--scale-to-zero-timeout", scale_to_zero_timeout.map(|x| x.to_string())),
+            ("--scaling-threshold", scaling_threshold.map(|x| x.to_string())),
+        ] {
+            if let Some(v) = v {
+                args.push(flag.into());
+                args.push(v);
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--scaling-metric", scaling_metric);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn endpoint_catalog_deploy(
+        &self,
+        repo: Option<&str>,
+        name: Option<&str>,
+        accelerator: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["endpoints".into(), "catalog".into(), "deploy".into()];
+        Self::add_endpoint_opt(&mut args, "--repo", repo);
+        Self::add_endpoint_opt(&mut args, "--name", name);
+        Self::add_endpoint_opt(&mut args, "--accelerator", accelerator);
+        Self::add_endpoint_opt(&mut args, "--namespace", namespace);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn endpoint_action(
+        &self,
+        action: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec![
+            "endpoints".into(),
+            action.into(),
+            name.trim().into(),
+        ];
+        Self::ns_flag(&mut args, namespace);
+        if action == "delete" {
+            args.push("--yes".into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    pub fn buckets_list(&self, argument: Option<&str>, search: Option<&str>) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["buckets".into(), "ls".into()];
+        if let Some(a) = argument.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(a.into());
+        }
+        if let Some(s) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--search".into());
+            args.push(s.into());
+        }
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn bucket_info(&self, id: &str) -> Result<serde_json::Value, HfError> {
+        self.args_json(
+            &["buckets".into(), "info".into(), id.trim().into()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn bucket_create(&self, id: &str, private: bool, region: Option<&str>) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["buckets".into(), "create".into(), id.trim().into()];
+        if private {
+            args.push("--private".into());
+        }
+        Self::add_endpoint_opt(&mut args, "--region", region);
+        self.args_text(&args, Duration::from_secs(30))
+    }
+
+    pub fn bucket_delete(&self, id: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["buckets".into(), "delete".into(), id.trim().into()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn bucket_move(&self, from: &str, to: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["buckets".into(), "move".into(), from.trim().into(), to.trim().into()],
+            Duration::from_secs(30),
+        )
+    }
+
+    pub fn bucket_cp(&self, src: &str, dst: &str) -> Result<String, HfError> {
+        self.args_text(
+            &["buckets".into(), "cp".into(), src.trim().into(), dst.trim().into()],
+            Duration::from_secs(120),
+        )
+    }
+
+    pub fn bucket_rm(
+        &self,
+        path: &str,
+        dry_run: bool,
+        include: &[String],
+        exclude: &[String],
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["buckets".into(), "rm".into(), path.trim().into()];
+        if dry_run {
+            args.push("--dry-run".into());
+        }
+        for p in include {
+            if !p.trim().is_empty() {
+                args.push("--include".into());
+                args.push(p.trim().into());
+            }
+        }
+        for p in exclude {
+            if !p.trim().is_empty() {
+                args.push("--exclude".into());
+                args.push(p.trim().into());
+            }
+        }
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn bucket_sync(
+        &self,
+        source: &str,
+        dest: &str,
+        delete: bool,
+        ignore_times: bool,
+        ignore_sizes: bool,
+        dry_run: bool,
+        include: &[String],
+        exclude: &[String],
+        plan: Option<&str>,
+        apply: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["buckets".into(), "sync".into(), source.trim().into(), dest.trim().into()];
+        if delete {
+            args.push("--delete".into());
+        }
+        if ignore_times {
+            args.push("--ignore-times".into());
+        }
+        if ignore_sizes {
+            args.push("--ignore-sizes".into());
+        }
+        if dry_run {
+            args.push("--dry-run".into());
+        }
+        for p in include {
+            if !p.trim().is_empty() {
+                args.push("--include".into());
+                args.push(p.trim().into());
+            }
+        }
+        for p in exclude {
+            if !p.trim().is_empty() {
+                args.push("--exclude".into());
+                args.push(p.trim().into());
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--plan", plan);
+        Self::add_endpoint_opt(&mut args, "--apply", apply);
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
     pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);

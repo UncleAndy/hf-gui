@@ -25,7 +25,7 @@ use crate::log;
 use crate::state::{AppCtx, AppState, AuthState, HfStatus, UiEvent};
 use crate::uploads::{UploadMode, UploadManager, UploadTask};
 use crate::ui::status_bar;
-use crate::ui::{catalog_page, collections_page, datasets_page, downloads_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
+use crate::ui::{buckets_page, catalog_page, collections_page, datasets_page, downloads_page, endpoints_page, jobs_page, papers_page, readme_view, repo_page, search_page, settings_page, sidebar, spaces_page, subdir_dialog, token_dialog, uploads_page, webhooks_page};
 
 /// Хранилище виджетов и состояния страницы, совместное с GTK-потоком.
 struct Ui {
@@ -41,6 +41,9 @@ struct Ui {
     collections: collections_page::CollectionsWidgets,
     webhooks: webhooks_page::WebhooksWidgets,
     papers: papers_page::PapersWidgets,
+    jobs: jobs_page::JobsWidgets,
+    endpoints: endpoints_page::EndpointsWidgets,
+    buckets: buckets_page::BucketsWidgets,
     stack: Stack,
     repo_current: Rc<std::cell::RefCell<String>>,
     repo_current_type: Rc<std::cell::RefCell<RepoType>>,
@@ -145,6 +148,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     let (collections_root, collections_w) = collections_page::build();
     let (webhooks_root, webhooks_w) = webhooks_page::build();
     let (papers_root, papers_w) = papers_page::build();
+    let (jobs_root, jobs_w) = jobs_page::build();
+    let (endpoints_root, endpoints_w) = endpoints_page::build();
+    let (buckets_root, buckets_w) = buckets_page::build();
 
     stack.add_named(&search_root, Some("search"));
     stack.add_named(&catalog_root, Some("catalog"));
@@ -157,6 +163,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     stack.add_named(&collections_root, Some("collections"));
     stack.add_named(&webhooks_root, Some("webhooks"));
     stack.add_named(&papers_root, Some("papers"));
+    stack.add_named(&jobs_root, Some("jobs"));
+    stack.add_named(&endpoints_root, Some("endpoints"));
+    stack.add_named(&buckets_root, Some("buckets"));
     stack.set_visible_child_name("search");
 
     let main_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -195,6 +204,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
         collections: collections_w,
         webhooks: webhooks_w,
         papers: papers_w,
+        jobs: jobs_w,
+        endpoints: endpoints_w,
+        buckets: buckets_w,
         stack: stack.clone(),
         repo_current: Rc::new(std::cell::RefCell::new(String::new())),
         repo_current_type: Rc::new(std::cell::RefCell::new(RepoType::Model)),
@@ -224,6 +236,9 @@ fn build_window(app: &adw::Application, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     wire_collections(&ui.clone(), &ctx.clone());
     wire_webhooks(&ui.clone(), &ctx.clone());
     wire_papers(&ui.clone(), &ctx.clone());
+    wire_jobs(&ui.clone(), &ctx.clone());
+    wire_endpoints(&ui.clone(), &ctx.clone());
+    wire_buckets(&ui.clone(), &ctx.clone());
 
     fill_settings(&ui, ctx);
 
@@ -262,7 +277,8 @@ fn wire_sidebar_stack(stack: &Stack, ui: Rc<std::cell::RefCell<Ui>>, ctx: Rc<std
             "uploads" => {
                 render_uploads(&ctx_c, &ui_c);
             }
-            "datasets" | "spaces" | "collections" | "webhooks" | "papers" => {}
+            "datasets" | "spaces" | "collections" | "webhooks" | "papers" | "jobs"
+            | "endpoints" | "buckets" => {}
             "settings" => {
                 fill_settings(&ui_c, &ctx_c);
             }
@@ -1879,6 +1895,589 @@ fn wire_papers(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppC
     });
 }
 
+fn parse_opt_u32(s: &str) -> Option<u32> {
+    s.trim().parse::<u32>().ok()
+}
+
+fn parse_opt_f64(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok()
+}
+
+fn split_ws(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|s| s.to_string()).collect()
+}
+
+fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    // ps
+    let ui_ps = ui.clone();
+    let ctx_ps = ctx.clone();
+    ui.borrow().jobs.ps_btn.connect_clicked(move |_| {
+        let ns = { ui_ps.borrow().jobs.namespace.text().trim().to_string() };
+        jobs_page::set_result(&ui_ps.borrow().jobs, "jobs ps…", "");
+        let ns_opt = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_ps, "jobs", move |c| {
+            c.jobs_ps(ns_opt.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    // run
+    let ui_run = ui.clone();
+    let ctx_run = ctx.clone();
+    ui.borrow().jobs.run_btn.connect_clicked(move |_| {
+        let (ns, image, command, env_file, secrets_file, flavor, timeout) = {
+            let w = ui_run.borrow();
+            let j = &w.jobs;
+            (
+                j.namespace.text().trim().to_string(),
+                j.image.text().trim().to_string(),
+                j.command.text().trim().to_string(),
+                j.env_file.text().trim().to_string(),
+                j.secrets_file.text().trim().to_string(),
+                j.flavor.text().trim().to_string(),
+                j.timeout.text().trim().to_string(),
+            )
+        };
+        if image.is_empty() {
+            jobs_page::set_result(&ui_run.borrow().jobs, "Укажите образ", "");
+            return;
+        }
+        let ui_c = ui_run.clone();
+        let ctx_c = ctx_run.clone();
+        ask_confirm(
+            &ui_run,
+            "Запустить Job?",
+            "Ресурсы HF Jobs могут быть платными. Продолжить?",
+            move || {
+                jobs_page::set_result(&ui_c.borrow().jobs, "Запуск Job…", "");
+                let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+                let ef = if env_file.is_empty() { None } else { Some(env_file.clone()) };
+                let sf = if secrets_file.is_empty() { None } else { Some(secrets_file.clone()) };
+                let fl = if flavor.is_empty() { None } else { Some(flavor.clone()) };
+                let to = if timeout.is_empty() { None } else { Some(timeout.clone()) };
+                run_misc_tool(&ctx_c, "jobs", move |c| {
+                    c.jobs_run(&image, &command, ef.as_deref(), sf.as_deref(), fl.as_deref(), to.as_deref(), ns_o.as_deref())
+                        .map_err(|e| e.to_string())
+                });
+            },
+        );
+    });
+
+    // inspect
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().jobs.inspect_btn.connect_clicked(move |_| {
+        let (ns, id) = {
+            let w = ui_i.borrow();
+            (w.jobs.namespace.text().trim().to_string(), w.jobs.job_id.text().trim().to_string())
+        };
+        if id.is_empty() {
+            return;
+        }
+        jobs_page::set_result(&ui_i.borrow().jobs, "inspect…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_i, "jobs", move |c| {
+            c.jobs_inspect(&id, ns_o.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    // logs
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().jobs.logs_btn.connect_clicked(move |_| {
+        let (ns, id, tail) = {
+            let w = ui_l.borrow();
+            let t = w.jobs.tail.value().round() as u32;
+            (
+                w.jobs.namespace.text().trim().to_string(),
+                w.jobs.job_id.text().trim().to_string(),
+                if t > 0 { Some(t) } else { None },
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        jobs_page::set_result(&ui_l.borrow().jobs, "logs…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_l, "jobs", move |c| {
+            c.jobs_logs(&id, ns_o.as_deref(), tail).map_err(|e| e.to_string())
+        });
+    });
+
+    // cancel
+    let ui_c = ui.clone();
+    let ctx_c = ctx.clone();
+    ui.borrow().jobs.cancel_btn.connect_clicked(move |_| {
+        let (ns, id) = {
+            let w = ui_c.borrow();
+            (w.jobs.namespace.text().trim().to_string(), w.jobs.job_id.text().trim().to_string())
+        };
+        if id.is_empty() {
+            return;
+        }
+        let ui_cc = ui_c.clone();
+        let ctx_cc = ctx_c.clone();
+        let detail = format!("Отменить job {id}?");
+        let id_c = id.clone();
+        ask_confirm(&ui_c, "Отменить Job?", &detail, move || {
+            jobs_page::set_result(&ui_cc.borrow().jobs, "cancel…", "");
+            let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+            run_misc_tool(&ctx_cc, "jobs", move |c| {
+                c.jobs_cancel(&id_c, ns_o.as_deref()).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    // stats
+    let ui_st = ui.clone();
+    let ctx_st = ctx.clone();
+    ui.borrow().jobs.stats_btn.connect_clicked(move |_| {
+        let (ns, id) = {
+            let w = ui_st.borrow();
+            (w.jobs.namespace.text().trim().to_string(), w.jobs.job_id.text().trim().to_string())
+        };
+        jobs_page::set_result(&ui_st.borrow().jobs, "stats…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_st, "jobs", move |c| {
+            c.jobs_stats(&id, ns_o.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    // hardware
+    let ui_h = ui.clone();
+    let ctx_h = ctx.clone();
+    ui.borrow().jobs.hardware_btn.connect_clicked(move |_| {
+        jobs_page::set_result(&ui_h.borrow().jobs, "hardware…", "");
+        run_misc_tool(&ctx_h, "jobs", |c| c.jobs_hardware().map_err(|e| e.to_string()));
+    });
+
+    // scheduled ps
+    let ui_sp = ui.clone();
+    let ctx_sp = ctx.clone();
+    ui.borrow().jobs.sched_ps_btn.connect_clicked(move |_| {
+        let ns = { ui_sp.borrow().jobs.namespace.text().trim().to_string() };
+        jobs_page::set_result(&ui_sp.borrow().jobs, "scheduled ps…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_sp, "jobs", move |c| {
+            c.jobs_scheduled_ps(ns_o.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    // scheduled run
+    let ui_sr = ui.clone();
+    let ctx_sr = ctx.clone();
+    ui.borrow().jobs.sched_run_btn.connect_clicked(move |_| {
+        let (ns, schedule, image, command, flavor) = {
+            let w = ui_sr.borrow();
+            let j = &w.jobs;
+            (
+                j.namespace.text().trim().to_string(),
+                j.schedule.text().trim().to_string(),
+                j.image.text().trim().to_string(),
+                j.command.text().trim().to_string(),
+                j.flavor.text().trim().to_string(),
+            )
+        };
+        if schedule.is_empty() || image.is_empty() {
+            jobs_page::set_result(&ui_sr.borrow().jobs, "Укажите расписание и образ", "");
+            return;
+        }
+        let ui_c = ui_sr.clone();
+        let ctx_c = ctx_sr.clone();
+        ask_confirm(&ui_sr, "Создать scheduled Job?", "Scheduled jobs могут быть платными.", move || {
+            jobs_page::set_result(&ui_c.borrow().jobs, "scheduled run…", "");
+            let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+            let fl = if flavor.is_empty() { None } else { Some(flavor.clone()) };
+            run_misc_tool(&ctx_c, "jobs", move |c| {
+                c.jobs_scheduled_run(&schedule, &image, &command, fl.as_deref(), ns_o.as_deref())
+                    .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    // scheduled actions: suspend/resume/delete
+    for action in ["suspend", "resume", "delete"] {
+        let ui_a = ui.clone();
+        let ctx_a = ctx.clone();
+        let btn = match action {
+            "suspend" => ui.borrow().jobs.sched_suspend_btn.clone(),
+            "resume" => ui.borrow().jobs.sched_resume_btn.clone(),
+            _ => ui.borrow().jobs.sched_delete_btn.clone(),
+        };
+        btn.connect_clicked(move |_| {
+            let (ns, id) = {
+                let w = ui_a.borrow();
+                (w.jobs.namespace.text().trim().to_string(), w.jobs.job_id.text().trim().to_string())
+            };
+            if id.is_empty() {
+                return;
+            }
+            let ui_c = ui_a.clone();
+            let ctx_c = ctx_a.clone();
+            let detail = format!("Удалить scheduled job {id}?");
+            let run = move || {
+                jobs_page::set_result(&ui_c.borrow().jobs, &format!("scheduled {action}…"), "");
+                let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+                let action_s = action.to_string();
+                let id_s = id.clone();
+                run_misc_tool(&ctx_c, "jobs", move |c| {
+                    c.jobs_scheduled_action(&action_s, &id_s, ns_o.as_deref())
+                        .map_err(|e| e.to_string())
+                });
+            };
+            if action == "delete" {
+                ask_confirm(&ui_a, "Удалить scheduled job?", &detail, run);
+            } else {
+                run();
+            }
+        });
+    }
+}
+
+fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().endpoints.list_btn.connect_clicked(move |_| {
+        let ns = { ui_l.borrow().endpoints.namespace.text().trim().to_string() };
+        endpoints_page::set_result(&ui_l.borrow().endpoints, "list…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_l, "endpoints", move |c| {
+            c.endpoints_list(ns_o.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_d = ui.clone();
+    let ctx_d = ctx.clone();
+    ui.borrow().endpoints.describe_btn.connect_clicked(move |_| {
+        let (ns, name) = {
+            let w = ui_d.borrow();
+            (w.endpoints.namespace.text().trim().to_string(), w.endpoints.name.text().trim().to_string())
+        };
+        if name.is_empty() {
+            return;
+        }
+        endpoints_page::set_result(&ui_d.borrow().endpoints, "describe…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_d, "endpoints", move |c| {
+            c.endpoint_describe(&name, ns_o.as_deref()).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_cat = ui.clone();
+    let ctx_cat = ctx.clone();
+    ui.borrow().endpoints.catalog_btn.connect_clicked(move |_| {
+        endpoints_page::set_result(&ui_cat.borrow().endpoints, "catalog list…", "");
+        run_misc_tool(&ctx_cat, "endpoints", |c| {
+            c.endpoints_catalog_list().map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_dep = ui.clone();
+    let ctx_dep = ctx.clone();
+    ui.borrow().endpoints.deploy_btn.connect_clicked(move |_| {
+        let d = {
+            let w = ui_dep.borrow();
+            let e = &w.endpoints;
+            (
+                e.namespace.text().trim().to_string(),
+                e.name.text().trim().to_string(),
+                e.repo.text().trim().to_string(),
+                e.framework.text().trim().to_string(),
+                e.accelerator.text().trim().to_string(),
+                e.instance_size.text().trim().to_string(),
+                e.instance_type.text().trim().to_string(),
+                e.region.text().trim().to_string(),
+                e.vendor.text().trim().to_string(),
+                e.task.text().trim().to_string(),
+                parse_opt_u32(&e.min_replica.text()),
+                parse_opt_u32(&e.max_replica.text()),
+                parse_opt_u32(&e.scale_timeout.text()),
+                e.scaling_metric.active_id().map(|s| s.to_string()).unwrap_or_default(),
+                parse_opt_f64(&e.threshold.text()),
+            )
+        };
+        if d.1.is_empty() {
+            endpoints_page::set_result(&ui_dep.borrow().endpoints, "Укажите имя endpoint", "");
+            return;
+        }
+        let ui_c = ui_dep.clone();
+        let ctx_c = ctx_dep.clone();
+        ask_confirm(&ui_dep, "Задеплоить endpoint?", "Inference Endpoints — платный ресурс. Продолжить?", move || {
+            endpoints_page::set_result(&ui_c.borrow().endpoints, "deploy…", "");
+            let opt = |v: &str| if v.is_empty() { None } else { Some(v.to_string()) };
+            let (ns, name, repo, fw, acc, isz, ityp, reg, ven, task, minr, maxr, stz, sm, th) = d.clone();
+            run_misc_tool(&ctx_c, "endpoints", move |c| {
+                c.endpoint_deploy(
+                    &name,
+                    opt(&ns).as_deref(),
+                    opt(&repo).as_deref(),
+                    opt(&fw).as_deref(),
+                    opt(&acc).as_deref(),
+                    opt(&isz).as_deref(),
+                    opt(&ityp).as_deref(),
+                    opt(&reg).as_deref(),
+                    opt(&ven).as_deref(),
+                    opt(&task).as_deref(),
+                    minr,
+                    maxr,
+                    stz,
+                    opt(&sm).as_deref(),
+                    th,
+                )
+                .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_cd = ui.clone();
+    let ctx_cd = ctx.clone();
+    ui.borrow().endpoints.catalog_deploy_btn.connect_clicked(move |_| {
+        let (ns, name, repo, acc) = {
+            let w = ui_cd.borrow();
+            let e = &w.endpoints;
+            (
+                e.namespace.text().trim().to_string(),
+                e.name.text().trim().to_string(),
+                e.repo.text().trim().to_string(),
+                e.accelerator.text().trim().to_string(),
+            )
+        };
+        let ui_c = ui_cd.clone();
+        let ctx_c = ctx_cd.clone();
+        ask_confirm(&ui_cd, "Catalog deploy?", "Inference Endpoints — платный ресурс. Продолжить?", move || {
+            endpoints_page::set_result(&ui_c.borrow().endpoints, "catalog deploy…", "");
+            let r = if repo.is_empty() { None } else { Some(repo.clone()) };
+            let n = if name.is_empty() { None } else { Some(name.clone()) };
+            let a = if acc.is_empty() { None } else { Some(acc.clone()) };
+            let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+            run_misc_tool(&ctx_c, "endpoints", move |c| {
+                c.endpoint_catalog_deploy(r.as_deref(), n.as_deref(), a.as_deref(), ns_o.as_deref())
+                    .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    for action in ["pause", "resume", "scale-to-zero", "delete"] {
+        let ui_a = ui.clone();
+        let ctx_a = ctx.clone();
+        let btn = match action {
+            "pause" => ui.borrow().endpoints.pause_btn.clone(),
+            "resume" => ui.borrow().endpoints.resume_btn.clone(),
+            "scale-to-zero" => ui.borrow().endpoints.scale_zero_btn.clone(),
+            _ => ui.borrow().endpoints.delete_btn.clone(),
+        };
+        btn.connect_clicked(move |_| {
+            let (ns, name) = {
+                let w = ui_a.borrow();
+                (
+                    w.endpoints.namespace.text().trim().to_string(),
+                    w.endpoints.name.text().trim().to_string(),
+                )
+            };
+            if name.is_empty() {
+                return;
+            }
+            let ui_c = ui_a.clone();
+            let ctx_c = ctx_a.clone();
+            let detail = format!("Удалить endpoint {name}?");
+            let run = move || {
+                endpoints_page::set_result(&ui_c.borrow().endpoints, &format!("{action}…"), "");
+                let ns_o = if ns.is_empty() { None } else { Some(ns.clone()) };
+                let action_s = action.to_string();
+                let name_s = name.clone();
+                run_misc_tool(&ctx_c, "endpoints", move |c| {
+                    c.endpoint_action(&action_s, &name_s, ns_o.as_deref())
+                        .map_err(|e| e.to_string())
+                });
+            };
+            if action == "delete" {
+                ask_confirm(&ui_a, "Удалить endpoint?", &detail, run);
+            } else {
+                run();
+            }
+        });
+    }
+}
+
+fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
+    let ui_l = ui.clone();
+    let ctx_l = ctx.clone();
+    ui.borrow().buckets.list_btn.connect_clicked(move |_| {
+        let arg = { ui_l.borrow().buckets.bucket_id.text().trim().to_string() };
+        buckets_page::set_result(&ui_l.borrow().buckets, "list…", "");
+        let a = if arg.is_empty() { None } else { Some(arg) };
+        run_misc_tool(&ctx_l, "buckets", move |c| {
+            c.buckets_list(a.as_deref(), None).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_i = ui.clone();
+    let ctx_i = ctx.clone();
+    ui.borrow().buckets.info_btn.connect_clicked(move |_| {
+        let id = { ui_i.borrow().buckets.bucket_id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        buckets_page::set_result(&ui_i.borrow().buckets, "info…", "");
+        run_misc_tool(&ctx_i, "buckets", move |c| {
+            c.bucket_info(&id).map(json_pretty).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_cr = ui.clone();
+    let ctx_cr = ctx.clone();
+    ui.borrow().buckets.create_btn.connect_clicked(move |_| {
+        let (id, private, region) = {
+            let w = ui_cr.borrow();
+            let b = &w.buckets;
+            let r = b.region.active_id().map(|s| s.to_string()).unwrap_or_default();
+            (
+                b.bucket_id.text().trim().to_string(),
+                b.private_check.is_active(),
+                if r.is_empty() { None } else { Some(r) },
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        buckets_page::set_result(&ui_cr.borrow().buckets, "create…", "");
+        run_misc_tool(&ctx_cr, "buckets", move |c| {
+            c.bucket_create(&id, private, region.as_deref()).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_del = ui.clone();
+    let ctx_del = ctx.clone();
+    ui.borrow().buckets.delete_btn.connect_clicked(move |_| {
+        let id = { ui_del.borrow().buckets.bucket_id.text().trim().to_string() };
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_del.clone();
+        let ctx_c = ctx_del.clone();
+        let detail = format!("Удалить bucket {id}?");
+        let id_c = id.clone();
+        ask_confirm(&ui_del, "Удалить bucket?", &detail, move || {
+            buckets_page::set_result(&ui_c.borrow().buckets, "delete…", "");
+            run_misc_tool(&ctx_c, "buckets", move |c| {
+                c.bucket_delete(&id_c).map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_mv = ui.clone();
+    let ctx_mv = ctx.clone();
+    ui.borrow().buckets.move_btn.connect_clicked(move |_| {
+        let (from, to) = {
+            let w = ui_mv.borrow();
+            (w.buckets.from_id.text().trim().to_string(), w.buckets.to_id.text().trim().to_string())
+        };
+        if from.is_empty() || to.is_empty() {
+            return;
+        }
+        buckets_page::set_result(&ui_mv.borrow().buckets, "move…", "");
+        run_misc_tool(&ctx_mv, "buckets", move |c| {
+            c.bucket_move(&from, &to).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_cp = ui.clone();
+    let ctx_cp = ctx.clone();
+    ui.borrow().buckets.cp_btn.connect_clicked(move |_| {
+        let (src, dst) = {
+            let w = ui_cp.borrow();
+            (w.buckets.source.text().trim().to_string(), w.buckets.dest.text().trim().to_string())
+        };
+        if src.is_empty() || dst.is_empty() {
+            return;
+        }
+        buckets_page::set_result(&ui_cp.borrow().buckets, "cp…", "");
+        run_misc_tool(&ctx_cp, "buckets", move |c| {
+            c.bucket_cp(&src, &dst).map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_rm = ui.clone();
+    let ctx_rm = ctx.clone();
+    ui.borrow().buckets.rm_btn.connect_clicked(move |_| {
+        let (id, src, include, exclude, dry) = {
+            let w = ui_rm.borrow();
+            let b = &w.buckets;
+            let path = {
+                let s = b.source.text().trim().to_string();
+                if s.is_empty() { b.bucket_id.text().trim().to_string() } else { s }
+            };
+            (
+                path,
+                String::new(),
+                split_csv(&b.include.text()),
+                split_csv(&b.exclude.text()),
+                b.dry_run_check.is_active(),
+            )
+        };
+        let _ = src;
+        if id.is_empty() {
+            return;
+        }
+        let ui_c = ui_rm.clone();
+        let ctx_c = ctx_rm.clone();
+        let detail = format!("Удалить файлы в {id}?");
+        let run = move || {
+            buckets_page::set_result(&ui_c.borrow().buckets, "rm…", "");
+            let path = id.clone();
+            run_misc_tool(&ctx_c, "buckets", move |c| {
+                c.bucket_rm(&path, dry, &include, &exclude).map_err(|e| e.to_string())
+            });
+        };
+        if dry {
+            run();
+        } else {
+            ask_confirm(&ui_rm, "Удалить файлы bucket?", &detail, run);
+        }
+    });
+
+    let ui_sy = ui.clone();
+    let ctx_sy = ctx.clone();
+    ui.borrow().buckets.sync_btn.connect_clicked(move |_| {
+        let (src, dst, inc, exc, plan, apply, delete, it, isz, dry) = {
+            let w = ui_sy.borrow();
+            let b = &w.buckets;
+            (
+                b.source.text().trim().to_string(),
+                b.dest.text().trim().to_string(),
+                split_csv(&b.include.text()),
+                split_csv(&b.exclude.text()),
+                b.plan.text().trim().to_string(),
+                b.apply.text().trim().to_string(),
+                b.delete_check.is_active(),
+                b.ignore_times_check.is_active(),
+                b.ignore_sizes_check.is_active(),
+                b.dry_run_check.is_active(),
+            )
+        };
+        if src.is_empty() || dst.is_empty() {
+            buckets_page::set_result(&ui_sy.borrow().buckets, "Укажите source и dest", "");
+            return;
+        }
+        let ui_c = ui_sy.clone();
+        let ctx_c = ctx_sy.clone();
+        let detail = format!("Синхронизировать {src} -> {dst}?");
+        let run = move || {
+            buckets_page::set_result(&ui_c.borrow().buckets, "sync…", "");
+            let plan_o = if plan.is_empty() { None } else { Some(plan.clone()) };
+            let apply_o = if apply.is_empty() { None } else { Some(apply.clone()) };
+            run_misc_tool(&ctx_c, "buckets", move |c| {
+                c.bucket_sync(&src, &dst, delete, it, isz, dry, &inc, &exc, plan_o.as_deref(), apply_o.as_deref())
+                    .map_err(|e| e.to_string())
+            });
+        };
+        if dry {
+            run();
+        } else {
+            ask_confirm(&ui_sy, "Синхронизация", &detail, run);
+        }
+    });
+}
+
 // ---------- helpers ----------
 
 /// Найти модели в фоновом потоке (дебаунс уже обработан хитой).
@@ -2418,6 +3017,9 @@ fn handle_ui_event(
                 "collections" => collections_page::set_result(&w.collections, &ok, &err),
                 "webhooks" => webhooks_page::set_result(&w.webhooks, &ok, &err),
                 "papers" => papers_page::set_result(&w.papers, &ok, &err),
+                "jobs" => jobs_page::set_result(&w.jobs, &ok, &err),
+                "endpoints" => endpoints_page::set_result(&w.endpoints, &ok, &err),
+                "buckets" => buckets_page::set_result(&w.buckets, &ok, &err),
                 _ => {}
             }
         }
