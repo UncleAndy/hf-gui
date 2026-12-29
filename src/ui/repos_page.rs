@@ -5,6 +5,7 @@ use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation};
 
 pub struct ReposWidgets {
     pub repo_id: Entry,
+    pub to_id: Entry,
     pub repo_type: ComboBoxText,
     pub space_sdk: Entry,
     pub region: ComboBoxText,
@@ -21,6 +22,8 @@ pub struct ReposWidgets {
     pub branch: Entry,
     pub tag: Entry,
     pub create_btn: Button,
+    pub duplicate_btn: Button,
+    pub move_btn: Button,
     pub delete_btn: Button,
     pub settings_btn: Button,
     pub delete_files_btn: Button,
@@ -67,6 +70,20 @@ pub fn build() -> (Box, ReposWidgets) {
     settings_btn.set_label("settings");
     row1.append(&settings_btn);
     root.append(&row1);
+
+    let row1b = Box::new(Orientation::Horizontal, 8);
+    let to_id = Entry::new();
+    to_id.set_placeholder_text(Some("to id (для duplicate/move): user/name"));
+    to_id.set_hexpand(true);
+    row1b.append(&to_id);
+    let duplicate_btn = Button::new();
+    duplicate_btn.set_label("duplicate");
+    row1b.append(&duplicate_btn);
+    let move_btn = Button::new();
+    move_btn.set_label("move");
+    move_btn.add_css_class("destructive-action");
+    row1b.append(&move_btn);
+    root.append(&row1b);
 
     let row2 = Box::new(Orientation::Horizontal, 8);
     let space_sdk = Entry::new();
@@ -168,6 +185,7 @@ pub fn build() -> (Box, ReposWidgets) {
         root,
         ReposWidgets {
             repo_id,
+            to_id,
             repo_type,
             space_sdk,
             region,
@@ -184,6 +202,8 @@ pub fn build() -> (Box, ReposWidgets) {
             branch,
             tag,
             create_btn,
+            duplicate_btn,
+            move_btn,
             delete_btn,
             settings_btn,
             delete_files_btn,

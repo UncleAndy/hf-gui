@@ -10,6 +10,8 @@ pub struct CacheWidgets {
     pub limit: SpinButton,
     pub targets: Entry,
     pub dry_run: CheckButton,
+    pub cache_revisions: CheckButton,
+    pub cache_prune_btn: Button,
     pub verify_repo: Entry,
     pub verify_type: ComboBoxText,
     pub revision: Entry,
@@ -28,6 +30,7 @@ pub struct CacheWidgets {
     pub auth_logout_btn: Button,
     pub auth_switch_btn: Button,
     pub auth_whoami_btn: Button,
+    pub auth_token_btn: Button,
     pub status: Label,
     pub result: Label,
 }
@@ -78,10 +81,16 @@ pub fn build() -> (Box, CacheWidgets) {
     let dry_run = CheckButton::with_label("dry-run");
     dry_run.set_active(true);
     row2.append(&dry_run);
+    let cache_revisions = CheckButton::with_label("--revisions");
+    row2.append(&cache_revisions);
     let cache_rm_btn = Button::new();
     cache_rm_btn.set_label("cache rm");
     cache_rm_btn.add_css_class("destructive-action");
     row2.append(&cache_rm_btn);
+    let cache_prune_btn = Button::new();
+    cache_prune_btn.set_label("cache prune");
+    cache_prune_btn.add_css_class("destructive-action");
+    row2.append(&cache_prune_btn);
     root.append(&row2);
 
     let row3 = Box::new(Orientation::Horizontal, 8);
@@ -144,6 +153,9 @@ pub fn build() -> (Box, CacheWidgets) {
     let auth_whoami_btn = Button::new();
     auth_whoami_btn.set_label("whoami");
     row4b.append(&auth_whoami_btn);
+    let auth_token_btn = Button::new();
+    auth_token_btn.set_label("Показать токен");
+    row4b.append(&auth_token_btn);
     root.append(&row4b);
 
     let status = Label::new(Some(""));
@@ -173,6 +185,8 @@ pub fn build() -> (Box, CacheWidgets) {
             limit,
             targets,
             dry_run,
+            cache_revisions,
+            cache_prune_btn,
             verify_repo,
             verify_type,
             revision,
@@ -191,6 +205,7 @@ pub fn build() -> (Box, CacheWidgets) {
             auth_logout_btn,
             auth_switch_btn,
             auth_whoami_btn,
+            auth_token_btn,
             status,
             result,
         },

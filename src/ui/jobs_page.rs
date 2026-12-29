@@ -23,6 +23,7 @@ pub struct JobsWidgets {
     pub hardware_btn: Button,
     pub sched_run_btn: Button,
     pub sched_ps_btn: Button,
+    pub sched_inspect_btn: Button,
     pub sched_delete_btn: Button,
     pub sched_suspend_btn: Button,
     pub sched_resume_btn: Button,
@@ -123,6 +124,9 @@ pub fn build() -> (Box, JobsWidgets) {
     let sched_ps_btn = Button::new();
     sched_ps_btn.set_label("scheduled ps");
     row4.append(&sched_ps_btn);
+    let sched_inspect_btn = Button::new();
+    sched_inspect_btn.set_label("scheduled inspect");
+    row4.append(&sched_inspect_btn);
     let sched_suspend_btn = Button::new();
     sched_suspend_btn.set_label("suspend");
     row4.append(&sched_suspend_btn);
@@ -175,6 +179,7 @@ pub fn build() -> (Box, JobsWidgets) {
             hardware_btn,
             sched_run_btn,
             sched_ps_btn,
+            sched_inspect_btn,
             sched_delete_btn,
             sched_suspend_btn,
             sched_resume_btn,

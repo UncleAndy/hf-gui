@@ -19,6 +19,9 @@ pub struct BucketsWidgets {
     pub ignore_times_check: CheckButton,
     pub ignore_sizes_check: CheckButton,
     pub dry_run_check: CheckButton,
+    pub existing_check: CheckButton,
+    pub ignore_existing_check: CheckButton,
+    pub verbose_check: CheckButton,
     pub list_btn: Button,
     pub info_btn: Button,
     pub create_btn: Button,
@@ -27,6 +30,7 @@ pub struct BucketsWidgets {
     pub cp_btn: Button,
     pub rm_btn: Button,
     pub sync_btn: Button,
+    pub hf_sync_btn: Button,
     pub status: Label,
     pub result: Label,
 }
@@ -132,10 +136,19 @@ pub fn build() -> (Box, BucketsWidgets) {
     let dry_run_check = CheckButton::with_label("--dry-run");
     dry_run_check.set_active(true);
     row5.append(&dry_run_check);
+    let existing_check = CheckButton::with_label("--existing");
+    row5.append(&existing_check);
+    let ignore_existing_check = CheckButton::with_label("--ignore-existing");
+    row5.append(&ignore_existing_check);
+    let verbose_check = CheckButton::with_label("-v");
+    row5.append(&verbose_check);
     let sync_btn = Button::new();
-    sync_btn.set_label("sync");
+    sync_btn.set_label("buckets sync");
     sync_btn.add_css_class("suggested-action");
     row5.append(&sync_btn);
+    let hf_sync_btn = Button::new();
+    hf_sync_btn.set_label("hf sync");
+    row5.append(&hf_sync_btn);
     root.append(&row5);
 
     let status = Label::new(Some(""));
@@ -174,6 +187,9 @@ pub fn build() -> (Box, BucketsWidgets) {
             ignore_times_check,
             ignore_sizes_check,
             dry_run_check,
+            existing_check,
+            ignore_existing_check,
+            verbose_check,
             list_btn,
             info_btn,
             create_btn,
@@ -182,6 +198,7 @@ pub fn build() -> (Box, BucketsWidgets) {
             cp_btn,
             rm_btn,
             sync_btn,
+            hf_sync_btn,
             status,
             result,
         },

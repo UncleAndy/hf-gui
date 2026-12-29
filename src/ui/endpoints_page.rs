@@ -24,6 +24,7 @@ pub struct EndpointsWidgets {
     pub catalog_btn: Button,
     pub deploy_btn: Button,
     pub catalog_deploy_btn: Button,
+    pub update_btn: Button,
     pub pause_btn: Button,
     pub resume_btn: Button,
     pub scale_zero_btn: Button,
@@ -131,6 +132,9 @@ pub fn build() -> (Box, EndpointsWidgets) {
     root.append(&row3);
 
     let row4 = Box::new(Orientation::Horizontal, 8);
+    let update_btn = Button::new();
+    update_btn.set_label("update");
+    row4.append(&update_btn);
     let pause_btn = Button::new();
     pause_btn.set_label("pause");
     row4.append(&pause_btn);
@@ -187,6 +191,7 @@ pub fn build() -> (Box, EndpointsWidgets) {
             catalog_btn,
             deploy_btn,
             catalog_deploy_btn,
+            update_btn,
             pause_btn,
             resume_btn,
             scale_zero_btn,

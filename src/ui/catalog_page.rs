@@ -85,8 +85,10 @@ pub fn build() -> (Box, CatalogWidgets) {
 
 /// Render folders first, then models at the current folder.
 /// `on_folder(path)` opens a subdirectory; `on_details(id)` opens repo details;
-/// `on_delete(id)` asks to delete; `on_open(id)` opens README.
-pub fn render_view<F, P, D, O>(
+/// `on_delete(id)` asks to delete; `on_open(id)` opens README;
+/// `on_open_folder(path)` opens the model directory in the file manager;
+/// `on_verify(id)` runs `hf cache verify` against the local directory.
+pub fn render_view<F, P, D, O, OF, V>(
     widgets: &CatalogWidgets,
     status: &str,
     folders: &[CatalogFolder],
@@ -95,11 +97,15 @@ pub fn render_view<F, P, D, O>(
     on_details: P,
     on_delete: D,
     on_open: O,
+    on_open_folder: OF,
+    on_verify: V,
 ) where
     F: Fn(&str) + Clone + 'static,
     P: Fn(&str) + Clone + 'static,
     D: Fn(&str) + Clone + 'static,
     O: Fn(&str) + Clone + 'static,
+    OF: Fn(&str) + Clone + 'static,
+    V: Fn(&str) + Clone + 'static,
 {
     clear_list(widgets);
     widgets.status.set_text(status);
@@ -207,6 +213,22 @@ pub fn render_view<F, P, D, O>(
         let on_open_row = on_open.clone();
         let open_id = e.repo_id.clone();
         super::on_double_click(&texts, move || on_open_row(&open_id));
+
+        let folder_btn = Button::new();
+        folder_btn.set_label("Папка");
+        folder_btn.set_valign(gtk4::Align::Center);
+        let on_folder_btn = on_open_folder.clone();
+        let folder_path = e.path.display().to_string();
+        folder_btn.connect_clicked(move |_| on_folder_btn(&folder_path));
+        row.append(&folder_btn);
+
+        let verify_btn = Button::new();
+        verify_btn.set_label("Проверить");
+        verify_btn.set_valign(gtk4::Align::Center);
+        let on_verify_btn = on_verify.clone();
+        let verify_id = e.repo_id.clone();
+        verify_btn.connect_clicked(move |_| on_verify_btn(&verify_id));
+        row.append(&verify_btn);
 
         let details = Button::new();
         details.set_label("Открыть");

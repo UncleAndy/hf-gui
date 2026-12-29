@@ -1,22 +1,25 @@
 //! Modal dialog for choosing a local download subdirectory.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, Orientation, Window};
+use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation, Window};
 use libadwaita as adw;
 use std::path::Path;
 
+use crate::cli::hf::DownloadOptions;
 use crate::storage;
 
-/// Show the "choose download folder" dialog.
-/// `on_confirm` receives the normalized relative subdirectory ("" = root).
+/// Show the "choose download folder" dialog with advanced download options.
+/// `on_confirm` receives the normalized relative subdirectory ("" = root) and
+/// the edited options (repo_type/force/dry-run/max-workers/revision/includes).
 pub fn show<F>(
     parent: &adw::ApplicationWindow,
     repo_id: &str,
     root: &Path,
     initial_subdir: &str,
+    initial_options: &DownloadOptions,
     on_confirm: F,
 ) where
-    F: Fn(String) + 'static,
+    F: Fn(String, DownloadOptions) + 'static,
 {
     let existing = storage::list_subdirs(root);
 
@@ -24,8 +27,8 @@ pub fn show<F>(
         .title("Куда скачать модель")
         .transient_for(parent)
         .modal(true)
-        .default_width(560)
-        .default_height(360)
+        .default_width(600)
+        .default_height(480)
         .resizable(true)
         .build();
 
@@ -82,6 +85,48 @@ pub fn show<F>(
     preview.add_css_class("hf-gui-row-meta");
     preview.set_wrap(true);
     content.append(&preview);
+
+    let opt_label = Label::new(Some("Параметры загрузки (необязательно):"));
+    opt_label.set_halign(gtk4::Align::Start);
+    opt_label.add_css_class("heading");
+    content.append(&opt_label);
+
+    let opt_row1 = Box::new(Orientation::Horizontal, 8);
+    let revision = Entry::new();
+    revision.set_placeholder_text(Some("revision (ветка/тег/коммит)"));
+    revision.set_hexpand(true);
+    revision.set_text(initial_options.revision.as_deref().unwrap_or(""));
+    opt_row1.append(&revision);
+    let include = Entry::new();
+    include.set_placeholder_text(Some("include: *.json, README.md"));
+    include.set_hexpand(true);
+    include.set_text(&initial_options.include.join(", "));
+    opt_row1.append(&include);
+    let exclude = Entry::new();
+    exclude.set_placeholder_text(Some("exclude: *.bin"));
+    exclude.set_hexpand(true);
+    exclude.set_text(&initial_options.exclude.join(", "));
+    opt_row1.append(&exclude);
+    content.append(&opt_row1);
+
+    let opt_row2 = Box::new(Orientation::Horizontal, 8);
+    let max_workers = Entry::new();
+    max_workers.set_placeholder_text(Some("max-workers"));
+    max_workers.set_width_chars(10);
+    max_workers.set_text(
+        &initial_options
+            .max_workers
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
+    opt_row2.append(&max_workers);
+    let force = CheckButton::with_label("force-download");
+    force.set_active(initial_options.force_download);
+    opt_row2.append(&force);
+    let dry_run = CheckButton::with_label("dry-run (только показать план)");
+    dry_run.set_active(initial_options.dry_run);
+    opt_row2.append(&dry_run);
+    content.append(&opt_row2);
 
     let error = Label::new(Some(""));
     error.set_halign(gtk4::Align::Start);
@@ -158,12 +203,20 @@ pub fn show<F>(
         });
     }
 
+    let base_options = initial_options.clone();
     {
         let win = window.clone();
         let entry_c = entry.clone();
         let error_c = error.clone();
         let root_c = root_buf.clone();
         let repo_c = repo_buf.clone();
+        let base_options = base_options.clone();
+        let revision_c = revision.clone();
+        let include_c = include.clone();
+        let exclude_c = exclude.clone();
+        let max_workers_c = max_workers.clone();
+        let force_c = force.clone();
+        let dry_run_c = dry_run.clone();
         download.connect_clicked(move |_| {
             let raw = entry_c.text();
             let subdir = match storage::normalize_subdir(&raw) {
@@ -184,9 +237,45 @@ pub fn show<F>(
                 error_c.set_text(&e);
                 return;
             }
+            let parsed_workers = {
+                let raw = max_workers_c.text();
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    None
+                } else {
+                    match raw.parse::<u32>() {
+                        Ok(v) if v > 0 => Some(v),
+                        _ => {
+                            error_c.set_text("max-workers должен быть положительным числом");
+                            return;
+                        }
+                    }
+                }
+            };
+            let mut opts = base_options.clone();
+            opts.revision = {
+                let r = revision_c.text();
+                let r = r.trim();
+                if r.is_empty() { None } else { Some(r.to_string()) }
+            };
+            opts.include = include_c
+                .text()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            opts.exclude = exclude_c
+                .text()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            opts.max_workers = parsed_workers;
+            opts.force_download = force_c.is_active();
+            opts.dry_run = dry_run_c.is_active();
             let chosen = subdir.clone();
             win.close();
-            on_confirm(chosen);
+            on_confirm(chosen, opts);
         });
     }
 

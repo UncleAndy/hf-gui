@@ -2077,6 +2077,29 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         });
     });
 
+    // scheduled inspect
+    let ui_si = ui.clone();
+    let ctx_si = ctx.clone();
+    ui.borrow().jobs.sched_inspect_btn.connect_clicked(move |_| {
+        let (ns, ids) = {
+            let w = ui_si.borrow();
+            (
+                w.jobs.namespace.text().trim().to_string(),
+                w.jobs.job_id.text().trim().to_string(),
+            )
+        };
+        if ids.is_empty() {
+            return;
+        }
+        jobs_page::set_result(&ui_si.borrow().jobs, "scheduled inspect…", "");
+        let ns_o = if ns.is_empty() { None } else { Some(ns) };
+        run_misc_tool(&ctx_si, "jobs", move |c| {
+            c.jobs_scheduled_inspect(&ids, ns_o.as_deref())
+                .map(json_pretty)
+                .map_err(|e| e.to_string())
+        });
+    });
+
     // scheduled run
     let ui_sr = ui.clone();
     let ctx_sr = ctx.clone();
@@ -2267,6 +2290,63 @@ fn wire_endpoints(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<A
             run_misc_tool(&ctx_c, "endpoints", move |c| {
                 c.endpoint_catalog_deploy(r.as_deref(), n.as_deref(), a.as_deref(), ns_o.as_deref())
                     .map_err(|e| e.to_string())
+            });
+        });
+    });
+
+    let ui_ur = ui.clone();
+    let ctx_ur = ctx.clone();
+    ui.borrow().endpoints.update_btn.connect_clicked(move |_| {
+        let d = {
+            let w = ui_ur.borrow();
+            let e = &w.endpoints;
+            (
+                e.namespace.text().trim().to_string(),
+                e.name.text().trim().to_string(),
+                e.repo.text().trim().to_string(),
+                e.framework.text().trim().to_string(),
+                e.accelerator.text().trim().to_string(),
+                e.instance_size.text().trim().to_string(),
+                e.instance_type.text().trim().to_string(),
+                e.region.text().trim().to_string(),
+                e.vendor.text().trim().to_string(),
+                e.task.text().trim().to_string(),
+                parse_opt_u32(&e.min_replica.text()),
+                parse_opt_u32(&e.max_replica.text()),
+                parse_opt_u32(&e.scale_timeout.text()),
+                e.scaling_metric.active_id().map(|s| s.to_string()).unwrap_or_default(),
+                parse_opt_f64(&e.threshold.text()),
+            )
+        };
+        if d.1.is_empty() {
+            endpoints_page::set_result(&ui_ur.borrow().endpoints, "Укажите имя endpoint", "");
+            return;
+        }
+        let ui_c = ui_ur.clone();
+        let ctx_c = ctx_ur.clone();
+        ask_confirm(&ui_ur, "Обновить endpoint?", "Изменение платного ресурса. Продолжить?", move || {
+            endpoints_page::set_result(&ui_c.borrow().endpoints, "update…", "");
+            let opt = |v: &str| if v.is_empty() { None } else { Some(v.to_string()) };
+            let (ns, name, repo, fw, acc, isz, ityp, reg, ven, task, minr, maxr, stz, sm, th) = d.clone();
+            run_misc_tool(&ctx_c, "endpoints", move |c| {
+                c.endpoint_update(
+                    &name,
+                    opt(&ns).as_deref(),
+                    opt(&repo).as_deref(),
+                    opt(&fw).as_deref(),
+                    opt(&acc).as_deref(),
+                    opt(&isz).as_deref(),
+                    opt(&ityp).as_deref(),
+                    opt(&reg).as_deref(),
+                    opt(&ven).as_deref(),
+                    opt(&task).as_deref(),
+                    minr,
+                    maxr,
+                    stz,
+                    opt(&sm).as_deref(),
+                    th,
+                )
+                .map_err(|e| e.to_string())
             });
         });
     });
@@ -2491,6 +2571,51 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
             ask_confirm(&ui_sy, "Синхронизация", &detail, run);
         }
     });
+
+    let ui_hs = ui.clone();
+    let ctx_hs = ctx.clone();
+    ui.borrow().buckets.hf_sync_btn.connect_clicked(move |_| {
+        let (src, dst, inc, exc, plan, apply, delete, it, isz, dry, existing, ignore_existing, verbose) = {
+            let w = ui_hs.borrow();
+            let b = &w.buckets;
+            (
+                b.source.text().trim().to_string(),
+                b.dest.text().trim().to_string(),
+                split_csv(&b.include.text()),
+                split_csv(&b.exclude.text()),
+                b.plan.text().trim().to_string(),
+                b.apply.text().trim().to_string(),
+                b.delete_check.is_active(),
+                b.ignore_times_check.is_active(),
+                b.ignore_sizes_check.is_active(),
+                b.dry_run_check.is_active(),
+                b.existing_check.is_active(),
+                b.ignore_existing_check.is_active(),
+                b.verbose_check.is_active(),
+            )
+        };
+        if src.is_empty() || dst.is_empty() {
+            buckets_page::set_result(&ui_hs.borrow().buckets, "Укажите source и dest", "");
+            return;
+        }
+        let ui_c = ui_hs.clone();
+        let ctx_c = ctx_hs.clone();
+        let detail = format!("hf sync {src} -> {dst}?");
+        let run = move || {
+            buckets_page::set_result(&ui_c.borrow().buckets, "hf sync…", "");
+            let plan_o = if plan.is_empty() { None } else { Some(plan.clone()) };
+            let apply_o = if apply.is_empty() { None } else { Some(apply.clone()) };
+            run_misc_tool(&ctx_c, "buckets", move |c| {
+                c.hf_sync(&src, &dst, delete, it, isz, dry, &inc, &exc, plan_o.as_deref(), apply_o.as_deref(), existing, ignore_existing, verbose)
+                    .map_err(|e| e.to_string())
+            });
+        };
+        if dry {
+            run();
+        } else {
+            ask_confirm(&ui_hs, "hf sync", &detail, run);
+        }
+    });
 }
 
 fn wire_meta(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
@@ -2644,7 +2769,7 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
     let ui_l = ui.clone();
     let ctx_l = ctx.clone();
     ui.borrow().cache.cache_ls_btn.connect_clicked(move |_| {
-        let (dir, filter, sort, limit) = {
+        let (dir, filter, sort, limit, revs) = {
             let w = ui_l.borrow();
             let c = &w.cache;
             let s = c.sort.active_id().map(|x| x.to_string()).unwrap_or_default();
@@ -2653,13 +2778,14 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
                 c.filter.text().trim().to_string(),
                 if s.is_empty() { None } else { Some(s) },
                 c.limit.value().round() as u32,
+                c.cache_revisions.is_active(),
             )
         };
         cache_page::set_result(&ui_l.borrow().cache, "cache ls…", "");
         let d = if dir.is_empty() { None } else { Some(dir) };
         let f = if filter.is_empty() { None } else { Some(filter) };
         run_misc_tool(&ctx_l, "cache", move |c| {
-            c.cache_ls(d.as_deref(), f.as_deref(), sort.as_deref(), Some(limit))
+            c.cache_ls(d.as_deref(), f.as_deref(), sort.as_deref(), Some(limit), revs)
                 .map(json_pretty)
                 .map_err(|e| e.to_string())
         });
@@ -2695,6 +2821,30 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             run();
         } else {
             ask_confirm(&ui_r, "Удалить из кэша?", "Файлы будут удалены из HF-кэша.", run);
+        }
+    });
+
+    let ui_p = ui.clone();
+    let ctx_p = ctx.clone();
+    ui.borrow().cache.cache_prune_btn.connect_clicked(move |_| {
+        let (dir, dry) = {
+            let w = ui_p.borrow();
+            let c = &w.cache;
+            (c.cache_dir.text().trim().to_string(), c.dry_run.is_active())
+        };
+        let ui_c = ui_p.clone();
+        let ctx_c = ctx_p.clone();
+        let run = move || {
+            cache_page::set_result(&ui_c.borrow().cache, "cache prune…", "");
+            let d = if dir.is_empty() { None } else { Some(dir.clone()) };
+            run_misc_tool(&ctx_c, "cache", move |c| {
+                c.cache_prune(d.as_deref(), dry).map_err(|e| e.to_string())
+            });
+        };
+        if dry {
+            run();
+        } else {
+            ask_confirm(&ui_p, "Очистить устаревшие файлы кэша?", "Будет выполнен hf cache prune.", run);
         }
     });
 
@@ -2807,6 +2957,15 @@ fn wire_cache(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             c.auth_whoami().map(json_pretty).map_err(|e| e.to_string())
         });
     });
+
+    let ui_at = ui.clone();
+    let ctx_at = ctx.clone();
+    ui.borrow().cache.auth_token_btn.connect_clicked(move |_| {
+        cache_page::set_result(&ui_at.borrow().cache, "Токен показан (не передавайте третьим лицам)", "");
+        run_misc_tool(&ctx_at, "cache", |c| {
+            c.auth_token().map_err(|e| e.to_string())
+        });
+    });
 }
 
 fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
@@ -2849,6 +3008,53 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
         run_misc_tool(&ctx_cr, "repos", move |c| {
             c.repos_create(&id, kind, sdk_o.as_deref(), private, public, protected, exist_ok, region.as_deref())
                 .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_dup = ui.clone();
+    let ctx_dup = ctx.clone();
+    ui.borrow().repos.duplicate_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_dup);
+        let (to, private, public, protected, exist_ok) = {
+            let w = ui_dup.borrow();
+            let r = &w.repos;
+            (
+                r.to_id.text().trim().to_string(),
+                r.private.is_active(),
+                r.public.is_active(),
+                r.protected.is_active(),
+                r.exist_ok.is_active(),
+            )
+        };
+        if id.is_empty() {
+            return;
+        }
+        repos_page::set_result(&ui_dup.borrow().repos, "duplicate…", "");
+        let to_o = if to.is_empty() { None } else { Some(to) };
+        run_misc_tool(&ctx_dup, "repos", move |c| {
+            c.repos_duplicate(&id, to_o.as_deref(), kind, private, public, protected, exist_ok)
+                .map_err(|e| e.to_string())
+        });
+    });
+
+    let ui_mv = ui.clone();
+    let ctx_mv = ctx.clone();
+    ui.borrow().repos.move_btn.connect_clicked(move |_| {
+        let (id, kind) = read(&ui_mv);
+        let to = { ui_mv.borrow().repos.to_id.text().trim().to_string() };
+        if id.is_empty() || to.is_empty() {
+            return;
+        }
+        let ui_c = ui_mv.clone();
+        let ctx_c = ctx_mv.clone();
+        let detail = format!("Переместить {id} -> {to}?");
+        let id_c = id.clone();
+        let to_c = to.clone();
+        ask_confirm(&ui_mv, "Переместить репозиторий?", &detail, move || {
+            repos_page::set_result(&ui_c.borrow().repos, "move…", "");
+            run_misc_tool(&ctx_c, "repos", move |c| {
+                c.repos_move(&id_c, &to_c, kind).map_err(|e| e.to_string())
+            });
         });
     });
 
@@ -3167,24 +3373,40 @@ fn start_download_flow(
     let cfg = ctx.borrow().state.config.clone();
     if cfg.ask_subdir_on_new_model {
         let root = ctx.borrow().state.effective_storage_dir();
-        let initial = cfg.last_subdir.clone().unwrap_or_default();
+        let default_sub = match options.repo_type.as_str() {
+            "dataset" => "datasets",
+            "space" => "spaces",
+            _ => "",
+        };
+        let initial = cfg
+            .last_subdir
+            .clone()
+            .unwrap_or_else(|| default_sub.to_string());
         let window = ui.borrow().window.clone();
         let repo = repo_id.to_string();
         let repo_cb = repo.clone();
         let ctx_c = ctx.clone();
         let ui_c = ui.clone();
         let stack_c = stack.clone();
-        subdir_dialog::show(&window, &repo, &root, &initial, move |subdir| {
-            remember_subdir(&ctx_c, &subdir);
-            enqueue_download_opts(
-                &ctx_c,
-                &ui_c,
-                &stack_c,
-                &repo_cb,
-                &subdir,
-                options.clone(),
-            );
-        });
+        let initial_options = options.clone();
+        subdir_dialog::show(
+            &window,
+            &repo,
+            &root,
+            &initial,
+            &initial_options,
+            move |subdir, new_options| {
+                remember_subdir(&ctx_c, &subdir);
+                enqueue_download_opts(
+                    &ctx_c,
+                    &ui_c,
+                    &stack_c,
+                    &repo_cb,
+                    &subdir,
+                    new_options,
+                );
+            },
+        );
     } else {
         let subdir = cfg.last_subdir.clone().unwrap_or_default();
         enqueue_download_opts(ctx, ui, stack, repo_id, &subdir, options);
@@ -3300,10 +3522,17 @@ fn show_existing_model_dialog(
             let ui_d = ui_c.clone();
             let stack_d = stack_c.clone();
             let opts = options.clone();
-            subdir_dialog::show(&window_c, &repo_param, &root, &initial, move |subdir| {
-                remember_subdir(&ctx_d, &subdir);
-                enqueue_download_opts(&ctx_d, &ui_d, &stack_d, &repo_cb, &subdir, opts.clone());
-            });
+            subdir_dialog::show(
+                &window_c,
+                &repo_param,
+                &root,
+                &initial,
+                &opts,
+                move |subdir, new_opts| {
+                    remember_subdir(&ctx_d, &subdir);
+                    enqueue_download_opts(&ctx_d, &ui_d, &stack_d, &repo_cb, &subdir, new_opts);
+                },
+            );
         }
         Ok(2) => {
             let result = if model.legacy {
@@ -3432,7 +3661,11 @@ fn handle_ui_event(
                         &status,
                         models,
                         move |repo_id| {
-                            on_download_clicked(&ctx_c, &ui_c, &stack_c, repo_id);
+                            let opts = DownloadOptions {
+                                repo_type: kind.as_str().to_string(),
+                                ..DownloadOptions::default()
+                            };
+                            start_download_flow(&ctx_c, &ui_c, &stack_c, repo_id, opts);
                         },
                         move |repo_id| {
                             spawn_readme_kind(
@@ -3874,12 +4107,18 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
         render_catalog_filtered(&ui_folder, &ctx_folder);
     };
 
+    let verify_map: Vec<(String, String, String)> = all
+        .iter()
+        .map(|m| (m.repo_id.clone(), m.path.display().to_string(), m.repo_type.clone()))
+        .collect();
     let ctx_c = ctx.clone();
     let window = w.window.clone();
     let window_o = window.clone();
     let ctx_o = ctx.clone();
     let ctx_d = ctx.clone();
     let ui_d = ui.clone();
+    let ctx_v = ctx.clone();
+    let ui_v = ui.clone();
     catalog_page::render_view(
         &w.catalog,
         &status,
@@ -3894,6 +4133,29 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
         },
         move |id: &str| {
             spawn_readme(ctx_o.clone(), &window_o, id.to_string());
+        },
+        move |path: &str| {
+            let uri = format!("file://{path}");
+            let launcher = gtk4::UriLauncher::new(&uri);
+            launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+        },
+        move |id: &str| {
+            let found = verify_map
+                .iter()
+                .find(|(rid, _, _)| rid == id)
+                .cloned();
+            let Some((repo_id, path, rtype)) = found else { return };
+            let kind = RepoType::from_id(&rtype);
+            {
+                let w = ui_v.borrow();
+                w.stack.set_visible_child_name("cache");
+                cache_page::set_result(&w.cache, "Проверка целостности…", "");
+            }
+            run_misc_tool(&ctx_v, "cache", move |c| {
+                c.cache_verify(&repo_id, kind, None, None, Some(&path), false, false)
+                    .map(json_pretty)
+                    .map_err(|e| e.to_string())
+            });
         },
     );
 }

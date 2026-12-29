@@ -1279,6 +1279,21 @@ impl HfClient {
         self.capture_json_args(&args, Duration::from_secs(30))
     }
 
+    pub fn jobs_scheduled_inspect(
+        &self,
+        ids: &str,
+        namespace: Option<&str>,
+    ) -> Result<serde_json::Value, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "scheduled".into(), "inspect".into()];
+        for id in ids.split(',') {
+            if !id.trim().is_empty() {
+                args.push(id.trim().into());
+            }
+        }
+        Self::ns_flag(&mut args, namespace);
+        self.args_json(&args, Duration::from_secs(30))
+    }
+
     pub fn jobs_scheduled_run(
         &self,
         schedule: &str,
@@ -1363,6 +1378,50 @@ impl HfClient {
         scaling_threshold: Option<f64>,
     ) -> Result<String, HfError> {
         let mut args: Vec<String> = vec!["endpoints".into(), "deploy".into(), name.trim().into()];
+        Self::add_endpoint_opt(&mut args, "--namespace", namespace);
+        Self::add_endpoint_opt(&mut args, "--repo", repo);
+        Self::add_endpoint_opt(&mut args, "--framework", framework);
+        Self::add_endpoint_opt(&mut args, "--accelerator", accelerator);
+        Self::add_endpoint_opt(&mut args, "--instance-size", instance_size);
+        Self::add_endpoint_opt(&mut args, "--instance-type", instance_type);
+        Self::add_endpoint_opt(&mut args, "--region", region);
+        Self::add_endpoint_opt(&mut args, "--vendor", vendor);
+        Self::add_endpoint_opt(&mut args, "--task", task);
+        for (flag, v) in [
+            ("--min-replica", min_replica.map(|x| x.to_string())),
+            ("--max-replica", max_replica.map(|x| x.to_string())),
+            ("--scale-to-zero-timeout", scale_to_zero_timeout.map(|x| x.to_string())),
+            ("--scaling-threshold", scaling_threshold.map(|x| x.to_string())),
+        ] {
+            if let Some(v) = v {
+                args.push(flag.into());
+                args.push(v);
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--scaling-metric", scaling_metric);
+        self.args_text(&args, Duration::from_secs(60))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn endpoint_update(
+        &self,
+        name: &str,
+        namespace: Option<&str>,
+        repo: Option<&str>,
+        framework: Option<&str>,
+        accelerator: Option<&str>,
+        instance_size: Option<&str>,
+        instance_type: Option<&str>,
+        region: Option<&str>,
+        vendor: Option<&str>,
+        task: Option<&str>,
+        min_replica: Option<u32>,
+        max_replica: Option<u32>,
+        scale_to_zero_timeout: Option<u32>,
+        scaling_metric: Option<&str>,
+        scaling_threshold: Option<f64>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["endpoints".into(), "update".into(), name.trim().into()];
         Self::add_endpoint_opt(&mut args, "--namespace", namespace);
         Self::add_endpoint_opt(&mut args, "--repo", repo);
         Self::add_endpoint_opt(&mut args, "--framework", framework);
@@ -1634,6 +1693,7 @@ impl HfClient {
         filter: Option<&str>,
         sort: Option<&str>,
         limit: Option<u32>,
+        revisions: bool,
     ) -> Result<serde_json::Value, HfError> {
         let mut args: Vec<String> = vec!["cache".into(), "ls".into()];
         Self::add_endpoint_opt(&mut args, "--cache-dir", cache_dir);
@@ -1643,7 +1703,21 @@ impl HfClient {
             args.push("--limit".into());
             args.push(n.to_string());
         }
+        if revisions {
+            args.push("--revisions".into());
+        }
         self.args_json(&args, Duration::from_secs(30))
+    }
+
+    pub fn cache_prune(&self, cache_dir: Option<&str>, dry_run: bool) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["cache".into(), "prune".into()];
+        Self::add_endpoint_opt(&mut args, "--cache-dir", cache_dir);
+        if dry_run {
+            args.push("--dry-run".into());
+        } else {
+            args.push("-y".into());
+        }
+        self.args_text(&args, Duration::from_secs(60))
     }
 
     pub fn cache_rm(
@@ -1702,6 +1776,10 @@ impl HfClient {
 
     pub fn auth_whoami(&self) -> Result<serde_json::Value, HfError> {
         self.args_json(&["auth".into(), "whoami".into()], Duration::from_secs(30))
+    }
+
+    pub fn auth_token(&self) -> Result<String, HfError> {
+        self.args_text(&["auth".into(), "token".into()], Duration::from_secs(30))
     }
 
     pub fn auth_login(
@@ -1791,6 +1869,56 @@ impl HfClient {
                 "--type".into(),
                 repo_type.as_str().into(),
                 "-y".into(),
+            ],
+            Duration::from_secs(60),
+        )
+    }
+
+    pub fn repos_duplicate(
+        &self,
+        from_id: &str,
+        to_id: Option<&str>,
+        repo_type: RepoType,
+        private: bool,
+        public: bool,
+        protected: bool,
+        exist_ok: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["repos".into(), "duplicate".into(), from_id.trim().into()];
+        if let Some(to) = to_id.map(str::trim).filter(|t| !t.is_empty()) {
+            args.push(to.into());
+        }
+        args.push("--type".into());
+        args.push(repo_type.as_str().into());
+        if private {
+            args.push("--private".into());
+        }
+        if public {
+            args.push("--public".into());
+        }
+        if protected {
+            args.push("--protected".into());
+        }
+        if exist_ok {
+            args.push("--exist-ok".into());
+        }
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
+    pub fn repos_move(
+        &self,
+        from_id: &str,
+        to_id: &str,
+        repo_type: RepoType,
+    ) -> Result<String, HfError> {
+        self.args_text(
+            &[
+                "repos".into(),
+                "move".into(),
+                from_id.trim().into(),
+                to_id.trim().into(),
+                "--type".into(),
+                repo_type.as_str().into(),
             ],
             Duration::from_secs(60),
         )
@@ -1957,6 +2085,62 @@ impl HfClient {
             ],
             Duration::from_secs(30),
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn hf_sync(
+        &self,
+        source: &str,
+        dest: &str,
+        delete: bool,
+        ignore_times: bool,
+        ignore_sizes: bool,
+        dry_run: bool,
+        include: &[String],
+        exclude: &[String],
+        plan: Option<&str>,
+        apply: Option<&str>,
+        existing: bool,
+        ignore_existing: bool,
+        verbose: bool,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["sync".into(), source.trim().into(), dest.trim().into()];
+        if delete {
+            args.push("--delete".into());
+        }
+        if ignore_times {
+            args.push("--ignore-times".into());
+        }
+        if ignore_sizes {
+            args.push("--ignore-sizes".into());
+        }
+        if dry_run {
+            args.push("--dry-run".into());
+        }
+        for p in include {
+            if !p.trim().is_empty() {
+                args.push("--include".into());
+                args.push(p.trim().into());
+            }
+        }
+        for p in exclude {
+            if !p.trim().is_empty() {
+                args.push("--exclude".into());
+                args.push(p.trim().into());
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--plan", plan);
+        Self::add_endpoint_opt(&mut args, "--apply", apply);
+        if existing {
+            args.push("--existing".into());
+        }
+        if ignore_existing {
+            args.push("--ignore-existing".into());
+        }
+        if verbose {
+            args.push("--verbose".into());
+        }
+        self.args_text(&args, Duration::from_secs(120))
     }
 
     pub fn repo_total_size(&self, repo_id: &str) -> Result<u64, HfError> {
@@ -2583,5 +2767,76 @@ mod tests {
         assert!(recorded.contains("spaces settings org/sp --sleep-time 300 --hardware cpu-basic"), "{recorded}");
         assert!(recorded.contains("spaces secrets delete org/sp TOKEN -y"), "{recorded}");
         assert!(recorded.contains("spaces hot-reload org/sp app.py --local-file"), "{recorded}");
+    }
+
+    #[test]
+    fn extended_cli_wrappers_build_expected_argv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf = tmp.path().join("fake-hf");
+        let log = tmp.path().join("args.log");
+        let script = format!(
+            "#!/run/current-system/sw/bin/bash\nif [ \"$1 $2\" = \"auth token\" ]; then echo hf_secret; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"{}\"\necho '[]'\n",
+            log.display()
+        );
+        std::fs::write(&hf, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&hf).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&hf, p).unwrap();
+        }
+        let client = HfClient::new(hf);
+        let _ = client.cache_ls(Some("/tmp/c"), Some("size>1GB"), Some("size"), Some(5), true);
+        let _ = client.cache_prune(Some("/tmp/c"), true);
+        let token = client.auth_token().unwrap();
+        assert_eq!(token.trim(), "hf_secret");
+        let _ = client.repos_duplicate("org/a", Some("org/b"), RepoType::Model, true, false, false, true);
+        let _ = client.repos_move("org/a", "org/b", RepoType::Dataset);
+        let _ = client.endpoint_update(
+            "ep",
+            Some("ns"),
+            Some("org/m"),
+            None,
+            Some("cpu"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1),
+            Some(3),
+            Some(60),
+            Some("pendingRequests"),
+            Some(0.5),
+        );
+        let _ = client.jobs_scheduled_inspect("job1,job2", Some("ns"));
+        let _ = client.hf_sync(
+            "./local",
+            "hf://b/d",
+            true,
+            true,
+            false,
+            true,
+            &["*.json".to_string()],
+            &["*.bin".to_string()],
+            Some("/tmp/plan"),
+            None,
+            true,
+            true,
+            true,
+        );
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        for needle in [
+            "cache\nls\n--cache-dir\n/tmp/c\n--filter\nsize>1GB\n--sort\nsize\n--limit\n5\n--revisions",
+            "cache\nprune\n--cache-dir\n/tmp/c\n--dry-run",
+            "repos\nduplicate\norg/a\norg/b\n--type\nmodel\n--private\n--exist-ok",
+            "repos\nmove\norg/a\norg/b\n--type\ndataset",
+            "endpoints\nupdate\nep\n--namespace\nns\n--repo\norg/m\n--accelerator\ncpu",
+            "jobs\nscheduled\ninspect\njob1\njob2\n--namespace\nns",
+            "sync\n./local\nhf://b/d\n--delete\n--ignore-times\n--dry-run\n--include\n*.json\n--exclude\n*.bin\n--plan\n/tmp/plan\n--existing\n--ignore-existing\n--verbose",
+        ] {
+            assert!(recorded.contains(needle), "missing {needle:?} in {recorded}");
+        }
     }
 }
