@@ -1267,6 +1267,41 @@ impl HfClient {
         self.args_text(&["jobs".into(), "hardware".into()], Duration::from_secs(30))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn jobs_uv_run(
+        &self,
+        script: &str,
+        script_args: &str,
+        image: Option<&str>,
+        flavor: Option<&str>,
+        env_file: Option<&str>,
+        secrets_file: Option<&str>,
+        timeout: Option<&str>,
+        detach: bool,
+        namespace: Option<&str>,
+        with_packages: Option<&str>,
+        python: Option<&str>,
+    ) -> Result<String, HfError> {
+        let mut args: Vec<String> = vec!["jobs".into(), "uv".into(), "run".into(), script.trim().into()];
+        for a in script_args.split_whitespace() {
+            if !a.is_empty() {
+                args.push(a.to_string());
+            }
+        }
+        Self::add_endpoint_opt(&mut args, "--image", image);
+        Self::add_endpoint_opt(&mut args, "--flavor", flavor);
+        Self::add_endpoint_opt(&mut args, "--env-file", env_file);
+        Self::add_endpoint_opt(&mut args, "--secrets-file", secrets_file);
+        Self::add_endpoint_opt(&mut args, "--timeout", timeout);
+        if detach {
+            args.push("--detach".into());
+        }
+        Self::ns_flag(&mut args, namespace);
+        Self::add_endpoint_opt(&mut args, "--with", with_packages);
+        Self::add_endpoint_opt(&mut args, "--python", python);
+        self.args_text(&args, Duration::from_secs(120))
+    }
+
     pub fn jobs_scheduled_ps(&self, namespace: Option<&str>) -> Result<serde_json::Value, HfError> {
         let mut args: Vec<String> = vec![
             "jobs".into(),
@@ -1563,10 +1598,14 @@ impl HfClient {
         ignore_times: bool,
         ignore_sizes: bool,
         dry_run: bool,
+        filter_from: Option<&str>,
         include: &[String],
         exclude: &[String],
         plan: Option<&str>,
         apply: Option<&str>,
+        existing: bool,
+        ignore_existing: bool,
+        verbose: bool,
     ) -> Result<String, HfError> {
         let mut args: Vec<String> = vec!["buckets".into(), "sync".into(), source.trim().into(), dest.trim().into()];
         if delete {
@@ -1581,6 +1620,7 @@ impl HfClient {
         if dry_run {
             args.push("--dry-run".into());
         }
+        Self::add_endpoint_opt(&mut args, "--filter-from", filter_from);
         for p in include {
             if !p.trim().is_empty() {
                 args.push("--include".into());
@@ -1595,6 +1635,15 @@ impl HfClient {
         }
         Self::add_endpoint_opt(&mut args, "--plan", plan);
         Self::add_endpoint_opt(&mut args, "--apply", apply);
+        if existing {
+            args.push("--existing".into());
+        }
+        if ignore_existing {
+            args.push("--ignore-existing".into());
+        }
+        if verbose {
+            args.push("--verbose".into());
+        }
         self.args_text(&args, Duration::from_secs(120))
     }
 
@@ -2096,6 +2145,7 @@ impl HfClient {
         ignore_times: bool,
         ignore_sizes: bool,
         dry_run: bool,
+        filter_from: Option<&str>,
         include: &[String],
         exclude: &[String],
         plan: Option<&str>,
@@ -2117,6 +2167,7 @@ impl HfClient {
         if dry_run {
             args.push("--dry-run".into());
         }
+        Self::add_endpoint_opt(&mut args, "--filter-from", filter_from);
         for p in include {
             if !p.trim().is_empty() {
                 args.push("--include".into());
@@ -2818,6 +2869,7 @@ mod tests {
             true,
             false,
             true,
+            Some("/tmp/filters.txt"),
             &["*.json".to_string()],
             &["*.bin".to_string()],
             Some("/tmp/plan"),
@@ -2834,7 +2886,7 @@ mod tests {
             "repos\nmove\norg/a\norg/b\n--type\ndataset",
             "endpoints\nupdate\nep\n--namespace\nns\n--repo\norg/m\n--accelerator\ncpu",
             "jobs\nscheduled\ninspect\njob1\njob2\n--namespace\nns",
-            "sync\n./local\nhf://b/d\n--delete\n--ignore-times\n--dry-run\n--include\n*.json\n--exclude\n*.bin\n--plan\n/tmp/plan\n--existing\n--ignore-existing\n--verbose",
+            "sync\n./local\nhf://b/d\n--delete\n--ignore-times\n--dry-run\n--filter-from\n/tmp/filters.txt\n--include\n*.json\n--exclude\n*.bin\n--plan\n/tmp/plan\n--existing\n--ignore-existing\n--verbose",
         ] {
             assert!(recorded.contains(needle), "missing {needle:?} in {recorded}");
         }

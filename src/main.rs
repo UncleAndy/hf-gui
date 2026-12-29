@@ -4,6 +4,7 @@ mod config;
 mod downloads;
 mod log;
 mod md;
+mod ops;
 mod state;
 mod storage;
 mod ui;

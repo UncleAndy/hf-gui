@@ -11,6 +11,7 @@ pub struct BucketsWidgets {
     pub dest: Entry,
     pub include: Entry,
     pub exclude: Entry,
+    pub filter_from: Entry,
     pub plan: Entry,
     pub apply: Entry,
     pub region: ComboBoxText,
@@ -116,6 +117,10 @@ pub fn build() -> (Box, BucketsWidgets) {
     exclude.set_placeholder_text(Some("exclude: *.bin"));
     exclude.set_hexpand(true);
     row4.append(&exclude);
+    let filter_from = Entry::new();
+    filter_from.set_placeholder_text(Some("filter-from file"));
+    filter_from.set_width_chars(12);
+    row4.append(&filter_from);
     let plan = Entry::new();
     plan.set_placeholder_text(Some("plan file"));
     plan.set_width_chars(10);
@@ -179,6 +184,7 @@ pub fn build() -> (Box, BucketsWidgets) {
             dest,
             include,
             exclude,
+            filter_from,
             plan,
             apply,
             region,

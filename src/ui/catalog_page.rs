@@ -87,8 +87,9 @@ pub fn build() -> (Box, CatalogWidgets) {
 /// `on_folder(path)` opens a subdirectory; `on_details(id)` opens repo details;
 /// `on_delete(id)` asks to delete; `on_open(id)` opens README;
 /// `on_open_folder(path)` opens the model directory in the file manager;
-/// `on_verify(id)` runs `hf cache verify` against the local directory.
-pub fn render_view<F, P, D, O, OF, V>(
+/// `on_verify(id)` runs `hf cache verify` against the local directory;
+/// `on_files(id)` shows the local files/sizes/dates of the model.
+pub fn render_view<F, P, D, O, OF, V, FL>(
     widgets: &CatalogWidgets,
     status: &str,
     folders: &[CatalogFolder],
@@ -99,6 +100,7 @@ pub fn render_view<F, P, D, O, OF, V>(
     on_open: O,
     on_open_folder: OF,
     on_verify: V,
+    on_files: FL,
 ) where
     F: Fn(&str) + Clone + 'static,
     P: Fn(&str) + Clone + 'static,
@@ -106,6 +108,7 @@ pub fn render_view<F, P, D, O, OF, V>(
     O: Fn(&str) + Clone + 'static,
     OF: Fn(&str) + Clone + 'static,
     V: Fn(&str) + Clone + 'static,
+    FL: Fn(&str) + Clone + 'static,
 {
     clear_list(widgets);
     widgets.status.set_text(status);
@@ -213,6 +216,14 @@ pub fn render_view<F, P, D, O, OF, V>(
         let on_open_row = on_open.clone();
         let open_id = e.repo_id.clone();
         super::on_double_click(&texts, move || on_open_row(&open_id));
+
+        let files_btn = Button::new();
+        files_btn.set_label("Файлы");
+        files_btn.set_valign(gtk4::Align::Center);
+        let on_files_btn = on_files.clone();
+        let files_id = e.repo_id.clone();
+        files_btn.connect_clicked(move |_| on_files_btn(&files_id));
+        row.append(&files_btn);
 
         let folder_btn = Button::new();
         folder_btn.set_label("Папка");

@@ -902,18 +902,7 @@ where
     F: FnOnce() + 'static,
 {
     let window = ui.borrow().window.clone();
-    let dialog = gtk4::AlertDialog::builder()
-        .message(title)
-        .detail(detail)
-        .buttons(["Отмена", "Да"])
-        .cancel_button(0)
-        .default_button(1)
-        .build();
-    dialog.choose(Some(&window), None::<&gio::Cancellable>, move |res| {
-        if let Ok(1) = res {
-            on_yes();
-        }
-    });
+    crate::ui::widgets::confirm_dialog(&window, title, detail, on_yes);
 }
 
 /// Spaces tools page handlers.
@@ -2065,6 +2054,69 @@ fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx
         run_misc_tool(&ctx_h, "jobs", |c| c.jobs_hardware().map_err(|e| e.to_string()));
     });
 
+    // uv run
+    let ui_uv = ui.clone();
+    let ctx_uv = ctx.clone();
+    ui.borrow().jobs.uv_run_btn.connect_clicked(move |_| {
+        let (ns, script, args, image, flavor, env_file, secrets_file, timeout, with_pkg, python, detach) = {
+            let w = ui_uv.borrow();
+            let j = &w.jobs;
+            (
+                j.namespace.text().trim().to_string(),
+                j.uv_script.text().trim().to_string(),
+                j.command.text().trim().to_string(),
+                j.image.text().trim().to_string(),
+                j.flavor.text().trim().to_string(),
+                j.env_file.text().trim().to_string(),
+                j.secrets_file.text().trim().to_string(),
+                j.timeout.text().trim().to_string(),
+                j.uv_with.text().trim().to_string(),
+                j.uv_python.text().trim().to_string(),
+                j.uv_detach.is_active(),
+            )
+        };
+        if script.is_empty() {
+            jobs_page::set_result(&ui_uv.borrow().jobs, "Укажите UV script", "");
+            return;
+        }
+        let opt = |v: String| if v.is_empty() { None } else { Some(v) };
+        let ns = opt(ns);
+        let image = opt(image);
+        let flavor = opt(flavor);
+        let env_file = opt(env_file);
+        let secrets_file = opt(secrets_file);
+        let timeout = opt(timeout);
+        let with_pkg = opt(with_pkg);
+        let python = opt(python);
+        let ui_c = ui_uv.clone();
+        let ctx_c = ctx_uv.clone();
+        ask_confirm(
+            &ui_uv,
+            "Запустить UV script?",
+            "HF Jobs — платный ресурс. Продолжить?",
+            move || {
+                jobs_page::set_result(&ui_c.borrow().jobs, "uv run…", "");
+                let script_c = script.clone();
+                run_misc_tool(&ctx_c, "jobs", move |c| {
+                    c.jobs_uv_run(
+                        &script_c,
+                        &args,
+                        image.as_deref(),
+                        flavor.as_deref(),
+                        env_file.as_deref(),
+                        secrets_file.as_deref(),
+                        timeout.as_deref(),
+                        detach,
+                        ns.as_deref(),
+                        with_pkg.as_deref(),
+                        python.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            },
+        );
+    });
+
     // scheduled ps
     let ui_sp = ui.clone();
     let ctx_sp = ctx.clone();
@@ -2533,7 +2585,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
     let ui_sy = ui.clone();
     let ctx_sy = ctx.clone();
     ui.borrow().buckets.sync_btn.connect_clicked(move |_| {
-        let (src, dst, inc, exc, plan, apply, delete, it, isz, dry) = {
+        let (src, dst, inc, exc, filter_from, plan, apply, delete, it, isz, dry, existing, ignore_existing, verbose) = {
             let w = ui_sy.borrow();
             let b = &w.buckets;
             (
@@ -2541,12 +2593,16 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
                 b.dest.text().trim().to_string(),
                 split_csv(&b.include.text()),
                 split_csv(&b.exclude.text()),
+                b.filter_from.text().trim().to_string(),
                 b.plan.text().trim().to_string(),
                 b.apply.text().trim().to_string(),
                 b.delete_check.is_active(),
                 b.ignore_times_check.is_active(),
                 b.ignore_sizes_check.is_active(),
                 b.dry_run_check.is_active(),
+                b.existing_check.is_active(),
+                b.ignore_existing_check.is_active(),
+                b.verbose_check.is_active(),
             )
         };
         if src.is_empty() || dst.is_empty() {
@@ -2558,10 +2614,11 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         let detail = format!("Синхронизировать {src} -> {dst}?");
         let run = move || {
             buckets_page::set_result(&ui_c.borrow().buckets, "sync…", "");
+            let filter_o = if filter_from.is_empty() { None } else { Some(filter_from.clone()) };
             let plan_o = if plan.is_empty() { None } else { Some(plan.clone()) };
             let apply_o = if apply.is_empty() { None } else { Some(apply.clone()) };
             run_misc_tool(&ctx_c, "buckets", move |c| {
-                c.bucket_sync(&src, &dst, delete, it, isz, dry, &inc, &exc, plan_o.as_deref(), apply_o.as_deref())
+                c.bucket_sync(&src, &dst, delete, it, isz, dry, filter_o.as_deref(), &inc, &exc, plan_o.as_deref(), apply_o.as_deref(), existing, ignore_existing, verbose)
                     .map_err(|e| e.to_string())
             });
         };
@@ -2575,7 +2632,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
     let ui_hs = ui.clone();
     let ctx_hs = ctx.clone();
     ui.borrow().buckets.hf_sync_btn.connect_clicked(move |_| {
-        let (src, dst, inc, exc, plan, apply, delete, it, isz, dry, existing, ignore_existing, verbose) = {
+        let (src, dst, inc, exc, filter_from, plan, apply, delete, it, isz, dry, existing, ignore_existing, verbose) = {
             let w = ui_hs.borrow();
             let b = &w.buckets;
             (
@@ -2583,6 +2640,7 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
                 b.dest.text().trim().to_string(),
                 split_csv(&b.include.text()),
                 split_csv(&b.exclude.text()),
+                b.filter_from.text().trim().to_string(),
                 b.plan.text().trim().to_string(),
                 b.apply.text().trim().to_string(),
                 b.delete_check.is_active(),
@@ -2603,10 +2661,11 @@ fn wire_buckets(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<App
         let detail = format!("hf sync {src} -> {dst}?");
         let run = move || {
             buckets_page::set_result(&ui_c.borrow().buckets, "hf sync…", "");
+            let filter_o = if filter_from.is_empty() { None } else { Some(filter_from.clone()) };
             let plan_o = if plan.is_empty() { None } else { Some(plan.clone()) };
             let apply_o = if apply.is_empty() { None } else { Some(apply.clone()) };
             run_misc_tool(&ctx_c, "buckets", move |c| {
-                c.hf_sync(&src, &dst, delete, it, isz, dry, &inc, &exc, plan_o.as_deref(), apply_o.as_deref(), existing, ignore_existing, verbose)
+                c.hf_sync(&src, &dst, delete, it, isz, dry, filter_o.as_deref(), &inc, &exc, plan_o.as_deref(), apply_o.as_deref(), existing, ignore_existing, verbose)
                     .map_err(|e| e.to_string())
             });
         };
@@ -3235,6 +3294,91 @@ fn wire_repos(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCt
             c.repo_tag_list(&id, kind).map(json_pretty).map_err(|e| e.to_string())
         });
     });
+}
+
+fn collect_local_files(
+    root: &std::path::Path,
+    current: &std::path::Path,
+    out: &mut Vec<(String, u64, Option<u64>)>,
+    depth: usize,
+) {
+    if depth > 12 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(current) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            collect_local_files(root, &path, out, depth + 1);
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| path.display().to_string());
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            out.push((rel, meta.len(), mtime));
+        }
+    }
+}
+
+fn format_unix_time(secs: Option<u64>) -> String {
+    let Some(secs) = secs else { return "-".into() };
+    glib::DateTime::from_unix_local(secs as i64)
+        .ok()
+        .and_then(|d| d.format("%Y-%m-%d %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("@{secs}"))
+}
+
+fn show_local_files_window(parent: &adw::ApplicationWindow, repo_id: &str, path: &str) {
+    let root = std::path::Path::new(path);
+    let mut files = Vec::new();
+    collect_local_files(root, root, &mut files, 0);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let total: u64 = files.iter().map(|f| f.1).sum();
+    let mut text = format!(
+        "Каталог: {path}\nФайлов: {}, суммарный размер: {}\n\n",
+        files.len(),
+        catalog_page::format_size(total)
+    );
+    for (rel, size, mtime) in &files {
+        text.push_str(&format!(
+            "{:>12}  {:>16}  {}\n",
+            catalog_page::format_size(*size),
+            format_unix_time(*mtime),
+            rel
+        ));
+    }
+    if files.is_empty() {
+        text.push_str("Файлов не найдено\n");
+    }
+    let window = gtk4::Window::builder()
+        .title(format!("Файлы: {repo_id}"))
+        .transient_for(parent)
+        .default_width(760)
+        .default_height(520)
+        .resizable(true)
+        .build();
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_hexpand(true);
+    scrolled.set_vexpand(true);
+    let label = gtk4::Label::new(Some(&text));
+    label.set_xalign(0.0);
+    label.set_yalign(0.0);
+    label.set_selectable(true);
+    label.add_css_class("monospace");
+    scrolled.set_child(Some(&label));
+    window.set_child(Some(&scrolled));
+    window.present();
 }
 
 // ---------- helpers ----------
@@ -4119,6 +4263,8 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
     let ui_d = ui.clone();
     let ctx_v = ctx.clone();
     let ui_v = ui.clone();
+    let files_map = verify_map.clone();
+    let window_f = window.clone();
     catalog_page::render_view(
         &w.catalog,
         &status,
@@ -4156,6 +4302,11 @@ fn render_catalog_filtered(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::
                     .map(json_pretty)
                     .map_err(|e| e.to_string())
             });
+        },
+        move |id: &str| {
+            if let Some((repo_id, path, _)) = files_map.iter().find(|(rid, _, _)| rid == id) {
+                show_local_files_window(&window_f, repo_id, path);
+            }
         },
     );
 }

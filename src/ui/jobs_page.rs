@@ -1,7 +1,7 @@
 //! Jobs page: ps/run/inspect/logs/cancel/stats/hardware + scheduled jobs.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, Entry, Label, Orientation, SpinButton};
+use gtk4::{Box, Button, CheckButton, Entry, Label, Orientation, SpinButton};
 
 pub struct JobsWidgets {
     pub namespace: Entry,
@@ -27,6 +27,11 @@ pub struct JobsWidgets {
     pub sched_delete_btn: Button,
     pub sched_suspend_btn: Button,
     pub sched_resume_btn: Button,
+    pub uv_script: Entry,
+    pub uv_with: Entry,
+    pub uv_python: Entry,
+    pub uv_detach: CheckButton,
+    pub uv_run_btn: Button,
     pub status: Label,
     pub result: Label,
 }
@@ -139,6 +144,26 @@ pub fn build() -> (Box, JobsWidgets) {
     row4.append(&sched_delete_btn);
     root.append(&row4);
 
+    let row5 = Box::new(Orientation::Horizontal, 8);
+    let uv_script = Entry::new();
+    uv_script.set_placeholder_text(Some("UV script (локальный файл или URL)"));
+    uv_script.set_hexpand(true);
+    row5.append(&uv_script);
+    let uv_with = Entry::new();
+    uv_with.set_placeholder_text(Some("--with packages"));
+    row5.append(&uv_with);
+    let uv_python = Entry::new();
+    uv_python.set_placeholder_text(Some("python"));
+    uv_python.set_width_chars(8);
+    row5.append(&uv_python);
+    let uv_detach = CheckButton::with_label("detach");
+    row5.append(&uv_detach);
+    let uv_run_btn = Button::new();
+    uv_run_btn.set_label("uv run");
+    uv_run_btn.add_css_class("suggested-action");
+    row5.append(&uv_run_btn);
+    root.append(&row5);
+
     let status = Label::new(Some(""));
     status.set_halign(gtk4::Align::Start);
     status.add_css_class("hf-gui-row-meta");
@@ -183,6 +208,11 @@ pub fn build() -> (Box, JobsWidgets) {
             sched_delete_btn,
             sched_suspend_btn,
             sched_resume_btn,
+            uv_script,
+            uv_with,
+            uv_python,
+            uv_detach,
+            uv_run_btn,
             status,
             result,
         },
