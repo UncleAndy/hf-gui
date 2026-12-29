@@ -21,8 +21,6 @@ pub enum RunnerError {
     Timeout(Duration),
     /// Процесс завершён по внешнему сигналу отмены.
     Cancelled,
-    /// Процесс завершился с ненулевым кодом возврата.
-    Exit(i32),
     /// Код возврата отсутствует (убит внешним сигналом).
     ExitUnknown,
 }
@@ -33,7 +31,6 @@ impl std::fmt::Display for RunnerError {
             RunnerError::Spawn(e) => write!(f, "failed to start process: {}", e),
             RunnerError::Timeout(d) => write!(f, "timeout ({:?})", d),
             RunnerError::Cancelled => write!(f, "cancelled"),
-            RunnerError::Exit(code) => write!(f, "process exited with code {}", code),
             RunnerError::ExitUnknown => write!(f, "process exited without an exit code"),
         }
     }
@@ -104,14 +101,6 @@ pub fn capture(mut cmd: Command, timeout: Duration) -> Result<CapturedOutput, Ru
 }
 
 /// Запустить команду и дождаться завершения, ожидая успешного кода.
-pub fn capture_ok(cmd: Command, timeout: Duration) -> Result<CapturedOutput, RunnerError> {
-    let out = capture(cmd, timeout)?;
-    if out.code != 0 {
-        return Err(RunnerError::Exit(out.code));
-    }
-    Ok(out)
-}
-
 /// Запустить процесс и стримить строки stderr — для загрузок.
 pub struct SpawnedProcess {
     child: Option<Child>,

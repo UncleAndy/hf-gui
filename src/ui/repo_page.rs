@@ -10,7 +10,6 @@ use crate::ui::catalog_page::format_size;
 
 /// Widgets of the repository detail page.
 pub struct RepoWidgets {
-    pub root: Box,
     pub back_btn: Button,
     pub title: Label,
     pub readme_btn: Button,
@@ -19,7 +18,6 @@ pub struct RepoWidgets {
     pub spinner: Spinner,
     pub error_label: Label,
     pub tabs_stack: Stack,
-    pub tab_switcher: StackSwitcher,
     pub overview_label: Label,
     pub files_status: Label,
     pub files_list: ListBox,
@@ -208,7 +206,6 @@ pub fn build() -> (Box, RepoWidgets) {
     root.append(&stack);
 
     let widget = RepoWidgets {
-        root: root.clone(),
         back_btn,
         title,
         readme_btn,
@@ -217,7 +214,6 @@ pub fn build() -> (Box, RepoWidgets) {
         spinner,
         error_label,
         tabs_stack,
-        tab_switcher,
         overview_label,
         files_status,
         files_list,
@@ -247,7 +243,7 @@ pub fn set_disc_result(widgets: &RepoWidgets, text: &str) {
 }
 
 /// Show the loading state for a repository.
-pub fn show_loading(widgets: &RepoWidgets, repo_type: RepoType, repo_id: &str) {
+pub fn show_loading(widgets: &RepoWidgets, _repo_type: RepoType, repo_id: &str) {
     widgets.title.set_text(repo_id);
     widgets.overview_label.set_text("");
     widgets.files_status.set_text("");

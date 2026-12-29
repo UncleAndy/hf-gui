@@ -4,6 +4,7 @@ mod config;
 mod downloads;
 mod log;
 mod md;
+#[allow(dead_code)]
 mod ops;
 mod state;
 mod storage;

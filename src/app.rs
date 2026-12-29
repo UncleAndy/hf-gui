@@ -1907,10 +1907,6 @@ fn parse_opt_f64(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok()
 }
 
-fn split_ws(text: &str) -> Vec<String> {
-    text.split_whitespace().map(|s| s.to_string()).collect()
-}
-
 fn wire_jobs(ui: &Rc<std::cell::RefCell<Ui>>, ctx: &Rc<std::cell::RefCell<AppCtx>>) {
     // ps
     let ui_ps = ui.clone();
@@ -3483,16 +3479,6 @@ fn do_search(ctx: &Rc<std::cell::RefCell<AppCtx>>, ui: &Rc<std::cell::RefCell<Ui
     stack.set_visible_child_name("search");
 }
 
-/// Download button in search results / repo rows (default options).
-fn on_download_clicked(
-    ctx: &Rc<std::cell::RefCell<AppCtx>>,
-    ui: &Rc<std::cell::RefCell<Ui>>,
-    stack: &Stack,
-    repo_id: &str,
-) {
-    start_download_flow(ctx, ui, stack, repo_id, DownloadOptions::default());
-}
-
 /// Full download flow: active check, existing-model dialog, folder dialog.
 fn start_download_flow(
     ctx: &Rc<std::cell::RefCell<AppCtx>>,
@@ -3966,9 +3952,7 @@ fn handle_ui_event(
                 readme_view::set_error(&key, &e);
             }
         },
-        UiEvent::SearchStarted(_, _) => {}
         // События менеджера обрабатываются синхронно в tick — этот arm не используется.
-        UiEvent::DownloadEvent(_) => {}
     }
 }
 

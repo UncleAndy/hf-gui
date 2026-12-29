@@ -69,18 +69,12 @@ impl AppState {
             .unwrap_or_else(crate::storage::default_storage_dir)
     }
 
+    #[allow(dead_code)]
     pub fn set_config(&mut self, config: Config) {
         self.cache_dir = config.cache_dir.clone();
         self.config = config;
     }
 
-    pub fn set_hf_status(&mut self, hf_status: HfStatus) {
-        self.hf_status = hf_status;
-    }
-
-    pub fn set_auth(&mut self, auth: AuthState) {
-        self.auth = auth;
-    }
 }
 
 /// События, доставляемые из воркеров в GTK-поток.
@@ -88,10 +82,8 @@ impl AppState {
 pub enum UiEvent {
     HfStatusDetected(HfStatus),
     AuthChanged(AuthState),
-    SearchStarted(u64, String),
     SearchDone(u64, Result<Vec<crate::cli::models::ModelInfo>, String>),
     CacheListDone(Result<crate::storage::CatalogScan, String>),
-    DownloadEvent(crate::downloads::ManagerEvent),
     /// Принудительный перезапуск списка кэша (например, после удаления модели).
     CacheRerender,
     /// Scan result: incomplete models with their target path and progress.

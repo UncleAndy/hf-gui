@@ -1,19 +1,20 @@
 //! HF Cache and Auth page.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation, SpinButton};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, Orientation, SpinButton};
 
 pub struct CacheWidgets {
     pub cache_dir: Entry,
     pub filter: Entry,
-    pub sort: ComboBoxText,
+    pub sort: Select,
     pub limit: SpinButton,
     pub targets: Entry,
     pub dry_run: CheckButton,
     pub cache_revisions: CheckButton,
     pub cache_prune_btn: Button,
     pub verify_repo: Entry,
-    pub verify_type: ComboBoxText,
+    pub verify_type: Select,
     pub revision: Entry,
     pub local_dir: Entry,
     pub fail_missing: CheckButton,
@@ -55,13 +56,13 @@ pub fn build() -> (Box, CacheWidgets) {
     let filter = Entry::new();
     filter.set_placeholder_text(Some("filter: size>1GB"));
     row1.append(&filter);
-    let sort = ComboBoxText::new();
+    let sort = Select::new();
     sort.append(Some(""), "sort");
     for v in ["size", "name", "accessed", "modified", "size:desc", "name:desc"] {
         sort.append(Some(v), v);
     }
     sort.set_active_id(Some(""));
-    row1.append(&sort);
+    row1.append(sort.widget());
     let limit = SpinButton::new(
         Some(&gtk4::Adjustment::new(30.0, 1.0, 500.0, 10.0, 50.0, 0.0)),
         1.0,
@@ -98,12 +99,12 @@ pub fn build() -> (Box, CacheWidgets) {
     verify_repo.set_placeholder_text(Some("verify repo id"));
     verify_repo.set_hexpand(true);
     row3.append(&verify_repo);
-    let verify_type = ComboBoxText::new();
+    let verify_type = Select::new();
     for t in ["model", "dataset", "space"] {
         verify_type.append(Some(t), t);
     }
     verify_type.set_active_id(Some("model"));
-    row3.append(&verify_type);
+    row3.append(verify_type.widget());
     let revision = Entry::new();
     revision.set_placeholder_text(Some("revision"));
     revision.set_width_chars(10);

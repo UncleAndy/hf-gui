@@ -6,7 +6,7 @@ use crate::cli::runner::SpawnedProcess;
 use crate::downloads::{clean_progress_line, looks_auth_required};
 use crate::log;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,12 +16,6 @@ pub enum UploadStatus {
     Completed,
     Failed(String),
     Cancelled,
-}
-
-impl UploadStatus {
-    pub fn is_finished(&self) -> bool {
-        matches!(self, UploadStatus::Completed | UploadStatus::Failed(_) | UploadStatus::Cancelled)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,15 +137,6 @@ impl UploadManager {
 
     pub fn is_active(&self) -> bool {
         self.running.is_some() || !self.queued.is_empty()
-    }
-
-    pub fn find_task(&self, task_id: &str) -> Option<&UploadTask> {
-        self.running
-            .as_ref()
-            .map(|r| &r.task)
-            .filter(|t| t.id == task_id)
-            .or_else(|| self.queued.iter().find(|t| t.id == task_id))
-            .or_else(|| self.history.iter().find(|t| t.id == task_id))
     }
 
     pub fn cancel(&mut self, task_id: &str) -> bool {
@@ -294,9 +279,4 @@ impl UploadManager {
         }
         changed
     }
-}
-
-/// Convenience check used by tests and UI validation.
-pub fn path_exists(path: &Path) -> bool {
-    path.exists()
 }

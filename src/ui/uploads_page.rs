@@ -1,14 +1,15 @@
 //! Uploads page: upload form, queue and progress.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, ListBox, Orientation, SpinButton};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, ListBox, Orientation, SpinButton};
 
-use crate::uploads::{UploadMode, UploadStatus, UploadTask};
+use crate::uploads::{UploadStatus, UploadTask};
 
 pub struct UploadsWidgets {
     pub repo_id: Entry,
-    pub repo_type: ComboBoxText,
-    pub mode: ComboBoxText,
+    pub repo_type: Select,
+    pub mode: Select,
     pub local_path: Entry,
     pub pick_file_btn: Button,
     pub pick_folder_btn: Button,
@@ -39,17 +40,17 @@ pub fn build() -> (Box, UploadsWidgets) {
     repo_id.set_placeholder_text(Some("Repository: user/name"));
     repo_id.set_hexpand(true);
     row1.append(&repo_id);
-    let repo_type = ComboBoxText::new();
+    let repo_type = Select::new();
     repo_type.append(Some("model"), "Model");
     repo_type.append(Some("dataset"), "Dataset");
     repo_type.append(Some("space"), "Space");
     repo_type.set_active_id(Some("model"));
-    row1.append(&repo_type);
-    let mode = ComboBoxText::new();
+    row1.append(repo_type.widget());
+    let mode = Select::new();
     mode.append(Some("single"), "Single commit");
     mode.append(Some("large"), "Large folder (resumable)");
     mode.set_active_id(Some("single"));
-    row1.append(&mode);
+    row1.append(mode.widget());
     root.append(&row1);
 
     let row2 = Box::new(Orientation::Horizontal, 8);

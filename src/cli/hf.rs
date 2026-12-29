@@ -24,7 +24,6 @@ pub enum HfError {
     /// Процесс не вернул ожидаемых данных.
     BadOutput(String),
     Parse(String),
-    Spawned(String),
 }
 
 impl std::fmt::Display for HfError {
@@ -36,7 +35,6 @@ impl std::fmt::Display for HfError {
             HfError::Exit(c) => write!(f, "hf exited with code {}", c),
             HfError::BadOutput(s) => write!(f, "unexpected hf error: {}", s),
             HfError::Parse(s) => write!(f, "failed to parse hf response: {}", s),
-            HfError::Spawned(s) => write!(f, "{}", s),
         }
     }
 }
@@ -49,7 +47,6 @@ impl From<RunnerError> for HfError {
             RunnerError::Spawn(e) => HfError::Spawn(e),
             RunnerError::Timeout(d) => HfError::Timeout(d),
             RunnerError::Cancelled => HfError::Cancelled,
-            RunnerError::Exit(c) => HfError::Exit(c),
             RunnerError::ExitUnknown => HfError::BadOutput("unknown exit code".into()),
         }
     }
@@ -130,11 +127,13 @@ impl HfClient {
     }
 
     /// Target directory at the storage root: `<root>/<model>.<author>`.
+    #[allow(dead_code)]
     pub fn target_dir(&self, repo_id: &str) -> PathBuf {
         crate::storage::target_dir(&self.storage_root(), repo_id)
     }
 
     /// Target directory inside a user subdirectory: `<root>/<subdir>/<model>.<author>`.
+    #[allow(dead_code)]
     pub fn target_dir_with_subdir(&self, repo_id: &str, subdir: &str) -> Result<PathBuf, String> {
         crate::storage::model_path(&self.storage_root(), repo_id, subdir)
     }
@@ -162,6 +161,7 @@ impl HfClient {
     }
 
     /// Generic mutation command runner (non-zero exit is an error).
+    #[allow(dead_code)]
     pub fn run_checked(&self, args: &[&str], timeout: Duration) -> Result<CapturedOutput, HfError> {
         let mut cmd = self.cmd();
         cmd.args(args);
@@ -173,6 +173,7 @@ impl HfClient {
     }
 
     /// `hf models ls <id> --recursive --json` entries.
+    #[allow(dead_code)]
     pub fn list_repo_files(&self, repo_id: &str, revision: Option<&str>) -> Result<Vec<RepoFile>, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", repo_id, "--recursive", "--json"]);
@@ -189,6 +190,7 @@ impl HfClient {
     }
 
     /// `hf models card <id> --text`.
+    #[allow(dead_code)]
     pub fn fetch_model_card(&self, repo_id: &str) -> Result<String, HfError> {
         self.fetch_repo_card(RepoType::Model, repo_id)
     }
@@ -318,6 +320,7 @@ impl HfClient {
     }
 
     /// `hf models ls --search <q> --limit N --json`
+    #[allow(dead_code)]
     pub fn search_models(&self, query: &str, limit: u32) -> Result<Vec<ModelInfo>, HfError> {
         let mut cmd = self.cmd();
         cmd.args(["models", "ls", "--search", query, "--limit"])
@@ -331,6 +334,7 @@ impl HfClient {
     }
 
     /// `hf models ls --search` с отменой по требованию вызывающего.
+    #[allow(dead_code)]
     pub fn search_models_cancellable(
         &self,
         query: &str,
@@ -349,6 +353,7 @@ impl HfClient {
     }
 
     /// Search models with the full filter set used by the search page.
+    #[allow(dead_code)]
     pub fn search_models_filtered(
         &self,
         filters: &SearchFilters,
@@ -443,6 +448,7 @@ impl HfClient {
     }
 
     /// `hf models info <repo_id> --json`
+    #[allow(dead_code)]
     pub fn model_info(&self, repo_id: &str) -> Result<ModelInfo, HfError> {
         self.repo_info(RepoType::Model, repo_id)
     }
@@ -2205,6 +2211,7 @@ impl HfClient {
     }
 
     /// Fetch model README (kept for existing call sites).
+    #[allow(dead_code)]
     pub fn fetch_readme(&self, repo_id: &str) -> Result<String, HfError> {
         self.fetch_readme_for(RepoType::Model, repo_id)
     }
@@ -2264,12 +2271,14 @@ impl HfClient {
     /// No `--quiet`: in hf 1.16 it disables the progress bar. tqdm also turns
     /// itself off when stderr is not a TTY, so set `TQDM_POSITION=-1` and
     /// `HF_HUB_DISABLE_PROGRESS_BARS=0`.
+    #[allow(dead_code)]
     pub fn spawn_download(&self, repo_id: &str) -> Result<SpawnedProcess, HfError> {
         let target = self.target_dir(repo_id);
         self.spawn_download_to(repo_id, &target)
     }
 
     /// Run `hf download` into an explicit target directory.
+    #[allow(dead_code)]
     pub fn spawn_download_to(
         &self,
         repo_id: &str,
@@ -2347,22 +2356,6 @@ fn stderr_excerpt(out: &CapturedOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    /// Скрипт-двойник `hf`: подменяет `sh -c` через bash в тестовом окружении.
-    /// (В тестах используется bash как подставной "hf".)
-    fn bash_binary() -> PathBuf {
-        let candidates = [
-            "/run/current-system/sw/bin/bash",
-            "/nix/store/9g53s4a9kv7k5xbfjhyaxjymgw62di6r-bash-interactive-5.3p9/bin/bash",
-        ];
-        for c in candidates {
-            if Path::new(c).exists() {
-                return PathBuf::from(c);
-            }
-        }
-        PathBuf::from("bash")
-    }
 
     #[test]
     fn search_models_parses_fixture_json() {

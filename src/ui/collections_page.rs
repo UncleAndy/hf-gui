@@ -1,18 +1,19 @@
 //! Collections management page.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, ListBox, Orientation, SpinButton};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, ListBox, Orientation, SpinButton};
 
 pub struct CollectionsWidgets {
     pub slug: Entry,
     pub title: Entry,
     pub description: Entry,
     pub owner: Entry,
-    pub sort: ComboBoxText,
+    pub sort: Select,
     pub limit: SpinButton,
     pub private_check: CheckButton,
     pub item_id: Entry,
-    pub item_type: ComboBoxText,
+    pub item_type: Select,
     pub item_object_id: Entry,
     pub note: Entry,
     pub position: Entry,
@@ -47,13 +48,13 @@ pub fn build() -> (Box, CollectionsWidgets) {
     owner.set_placeholder_text(Some("owner (optional)"));
     owner.set_hexpand(true);
     row1.append(&owner);
-    let sort = ComboBoxText::new();
+    let sort = Select::new();
     sort.append(Some(""), "No sorting");
     sort.append(Some("lastModified"), "lastModified");
     sort.append(Some("trending"), "trending");
     sort.append(Some("upvotes"), "upvotes");
     sort.set_active_id(Some(""));
-    row1.append(&sort);
+    row1.append(sort.widget());
     let limit = SpinButton::new(
         Some(&gtk4::Adjustment::new(10.0, 1.0, 100.0, 1.0, 5.0, 0.0)),
         1.0,
@@ -104,12 +105,12 @@ pub fn build() -> (Box, CollectionsWidgets) {
     item_id.set_placeholder_text(Some("item id (repo id / paper id)"));
     item_id.set_hexpand(true);
     row3.append(&item_id);
-    let item_type = ComboBoxText::new();
+    let item_type = Select::new();
     for t in ["model", "dataset", "space", "paper"] {
         item_type.append(Some(t), t);
     }
     item_type.set_active_id(Some("model"));
-    row3.append(&item_type);
+    row3.append(item_type.widget());
     let item_object_id = Entry::new();
     item_object_id.set_placeholder_text(Some("item_object_id"));
     item_object_id.set_hexpand(true);

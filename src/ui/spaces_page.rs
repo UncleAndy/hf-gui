@@ -2,8 +2,9 @@
 //! secrets/variables/volumes management.
 
 use gtk4::prelude::*;
+use crate::ui::select::Select;
 use gtk4::{
-    Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation, SpinButton,
+    Box, Button, CheckButton, Entry, Label, Orientation, SpinButton,
 };
 
 pub struct SpacesWidgets {
@@ -23,7 +24,7 @@ pub struct SpacesWidgets {
     pub reload_local: Entry,
     pub reload_pick_btn: Button,
     pub reload_btn: Button,
-    pub cred_kind: ComboBoxText,
+    pub cred_kind: Select,
     pub cred_key: Entry,
     pub cred_value: Entry,
     pub cred_add_btn: Button,
@@ -114,12 +115,12 @@ pub fn build() -> (Box, SpacesWidgets) {
     root.append(&row4);
 
     let row5 = Box::new(Orientation::Horizontal, 8);
-    let cred_kind = ComboBoxText::new();
+    let cred_kind = Select::new();
     cred_kind.append(Some("secret"), "secret");
     cred_kind.append(Some("variable"), "variable");
     cred_kind.append(Some("volume"), "volume");
     cred_kind.set_active_id(Some("secret"));
-    row5.append(&cred_kind);
+    row5.append(cred_kind.widget());
     let cred_key = Entry::new();
     cred_key.set_placeholder_text(Some("KEY"));
     cred_key.set_width_chars(14);

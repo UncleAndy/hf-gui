@@ -1,17 +1,18 @@
 //! Search page: query + model filters. Search execution lives in app.rs.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, ListBox, Orientation, Spinner};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, Entry, Label, ListBox, Orientation, Spinner};
 
 /// Widgets of the search page.
 pub struct SearchWidgets {
     pub entry: Entry,
-    pub repo_type: ComboBoxText,
+    pub repo_type: Select,
     pub author: Entry,
     pub tags: Entry,
     pub num_params: Entry,
     pub sdk: Entry,
-    pub sort: ComboBoxText,
+    pub sort: Select,
     pub spinner: Spinner,
     pub list: ListBox,
     pub status: Label,
@@ -38,12 +39,12 @@ pub fn build() -> (Box, SearchWidgets) {
     root.append(&search_row);
 
     let filter_row = Box::new(Orientation::Horizontal, 8);
-    let repo_type = ComboBoxText::new();
+    let repo_type = Select::new();
     repo_type.append(Some("model"), "Models");
     repo_type.append(Some("dataset"), "Datasets");
     repo_type.append(Some("space"), "Spaces");
     repo_type.set_active_id(Some("model"));
-    filter_row.append(&repo_type);
+    filter_row.append(repo_type.widget());
     let author = Entry::new();
     author.set_placeholder_text(Some("Author (org)"));
     author.set_width_chars(14);
@@ -60,7 +61,7 @@ pub fn build() -> (Box, SearchWidgets) {
     sdk.set_placeholder_text(Some("SDK (space)"));
     sdk.set_width_chars(10);
     filter_row.append(&sdk);
-    let sort = ComboBoxText::new();
+    let sort = Select::new();
     sort.append(Some("__default__"), "No sorting");
     sort.append(Some("downloads"), "By downloads");
     sort.append(Some("likes"), "By likes");
@@ -68,7 +69,7 @@ pub fn build() -> (Box, SearchWidgets) {
     sort.append(Some("created_at"), "By created date");
     sort.append(Some("trending_score"), "Trending");
     sort.set_active_id(Some("__default__"));
-    filter_row.append(&sort);
+    filter_row.append(sort.widget());
     root.append(&filter_row);
 
     let status_row = Box::new(Orientation::Horizontal, 8);
@@ -219,13 +220,5 @@ pub fn render_results<F, O, D>(
 pub fn clear_list(widgets: &SearchWidgets) {
     while let Some(child) = widgets.list.first_child() {
         widgets.list.remove(&child);
-    }
-}
-
-pub fn set_loading(widgets: &SearchWidgets, loading: bool) {
-    if loading {
-        widgets.spinner.start();
-    } else {
-        widgets.spinner.stop();
     }
 }

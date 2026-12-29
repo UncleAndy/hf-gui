@@ -76,6 +76,7 @@ pub struct PausedTask {
 
 /// События, выдаваемые менеджером на UI.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum ManagerEvent {
     /// Задача запущена.
     Started(String),
@@ -218,6 +219,7 @@ impl DownloadManager {
     }
 
     /// Enqueue a model download at the storage root (convenience wrapper).
+    #[allow(dead_code)]
     pub fn add(&mut self, repo_id: String) -> String {
         match self.add_with_dest(repo_id, String::new()) {
             Ok(id) => id,
@@ -229,6 +231,7 @@ impl DownloadManager {
     }
 
     /// Enqueue a download into a chosen relative subdirectory.
+    #[allow(dead_code)]
     pub fn add_with_dest(&mut self, repo_id: String, dest_subdir: String) -> Result<String, String> {
         self.add_with_dest_opts(repo_id, dest_subdir, DownloadOptions::default())
     }
@@ -247,6 +250,7 @@ impl DownloadManager {
     }
 
     /// Enqueue into an explicit existing directory (used to resume legacy models).
+    #[allow(dead_code)]
     pub fn add_at_path(
         &mut self,
         repo_id: String,
@@ -380,6 +384,7 @@ impl DownloadManager {
         self.queued.len()
     }
 
+    #[allow(dead_code)]
     pub fn max_concurrent(&self) -> usize {
         self.max_concurrent
     }
@@ -475,6 +480,7 @@ impl DownloadManager {
     }
 
     /// Отменить задачу. Возвращает true, если задача была найдена и отменена.
+    #[allow(dead_code)]
     pub fn cancel(&mut self, task_id: &str) -> bool {
         // пауза — снять с паузы (убрать строку)
         if let Some(pos) = self.paused.iter().position(|t| t.id == task_id) {

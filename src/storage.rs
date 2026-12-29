@@ -191,9 +191,10 @@ pub fn model_path(root: &Path, repo_id: &str, subdir: &str) -> Result<PathBuf, S
 }
 
 /// Target directory at the root of storage (empty subdirectory).
+#[allow(dead_code)]
 pub fn target_dir(root: &Path, repo_id: &str) -> PathBuf {
     model_path(root, repo_id, "").unwrap_or_else(|_| {
-        root.join(repo_id.strip_prefix("model/").unwrap_or(repo_id).replace('/', "_"))
+        root.join(repo_id.strip_prefix("model/").unwrap_or(repo_id).replace("/", "_"))
     })
 }
 

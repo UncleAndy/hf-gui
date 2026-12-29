@@ -1,7 +1,8 @@
 //! Papers page: list/search/info/read.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, Orientation, SpinButton};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, Entry, Label, Orientation, SpinButton};
 
 pub struct PapersWidgets {
     pub query: Entry,
@@ -10,7 +11,7 @@ pub struct PapersWidgets {
     pub week: Entry,
     pub month: Entry,
     pub submitter: Entry,
-    pub sort: ComboBoxText,
+    pub sort: Select,
     pub limit: SpinButton,
     pub list_btn: Button,
     pub search_btn: Button,
@@ -65,12 +66,12 @@ pub fn build() -> (Box, PapersWidgets) {
     let submitter = Entry::new();
     submitter.set_placeholder_text(Some("submitter"));
     row2.append(&submitter);
-    let sort = ComboBoxText::new();
+    let sort = Select::new();
     sort.append(Some(""), "No sorting");
     sort.append(Some("publishedAt"), "publishedAt");
     sort.append(Some("trending"), "trending");
     sort.set_active_id(Some(""));
-    row2.append(&sort);
+    row2.append(sort.widget());
     let limit = SpinButton::new(
         Some(&gtk4::Adjustment::new(20.0, 1.0, 100.0, 1.0, 5.0, 0.0)),
         1.0,

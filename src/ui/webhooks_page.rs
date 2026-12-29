@@ -1,13 +1,14 @@
 //! Webhooks management page.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, Orientation};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, Entry, Label, Orientation};
 
 pub struct WebhooksWidgets {
     pub id: Entry,
     pub url: Entry,
     pub watch: Entry,
-    pub domain: ComboBoxText,
+    pub domain: Select,
     pub secret: Entry,
     pub list_btn: Button,
     pub info_btn: Button,
@@ -64,11 +65,11 @@ pub fn build() -> (Box, WebhooksWidgets) {
     watch.set_placeholder_text(Some("watch: model:user/name (comma-separated)"));
     watch.set_hexpand(true);
     row2.append(&watch);
-    let domain = ComboBoxText::new();
+    let domain = Select::new();
     domain.append(Some("repo"), "repo");
     domain.append(Some("discussions"), "discussions");
     domain.set_active_id(Some("repo"));
-    row2.append(&domain);
+    row2.append(domain.widget());
     let secret = Entry::new();
     secret.set_placeholder_text(Some("secret"));
     secret.set_visibility(false);

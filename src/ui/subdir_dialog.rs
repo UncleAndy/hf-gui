@@ -1,7 +1,8 @@
 //! Modal dialog for choosing a local download subdirectory.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation, Window};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, Orientation, Window};
 use libadwaita as adw;
 use std::path::Path;
 
@@ -54,13 +55,13 @@ pub fn show<F>(
     combo_label.set_halign(gtk4::Align::Start);
     content.append(&combo_label);
 
-    let combo = ComboBoxText::new();
-    combo.set_hexpand(true);
+    let combo = Select::new();
+    combo.widget().set_hexpand(true);
     combo.append(Some("__root__"), "Root (no subdirectory)");
     for dir in &existing {
         combo.append(Some(dir.as_str()), dir.as_str());
     }
-    content.append(&combo);
+    content.append(combo.widget());
 
     let entry_label = Label::new(Some(
         "Subdirectory (multiple levels allowed, e.g. LLM/Qwen):",

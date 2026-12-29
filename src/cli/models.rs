@@ -76,24 +76,6 @@ impl RepoType {
     }
 }
 
-impl ModelInfo {
-    pub fn display_name(&self) -> &str {
-        &self.id
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
-pub struct CacheEntry {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub size_bytes: Option<u64>,
-    #[serde(default)]
-    pub last_modified: Option<String>,
-    #[serde(default)]
-    pub refs: Vec<String>,
-}
-
 /// Filters for `hf models ls` / future repo types.
 #[derive(Debug, Clone, Default)]
 pub struct SearchFilters {

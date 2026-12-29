@@ -1,19 +1,20 @@
 //! Repo management page: create/delete/settings/files/branches/tags.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, Orientation};
 
 pub struct ReposWidgets {
     pub repo_id: Entry,
     pub to_id: Entry,
-    pub repo_type: ComboBoxText,
+    pub repo_type: Select,
     pub space_sdk: Entry,
-    pub region: ComboBoxText,
+    pub region: Select,
     pub private: CheckButton,
     pub public: CheckButton,
     pub protected: CheckButton,
     pub exist_ok: CheckButton,
-    pub gated: ComboBoxText,
+    pub gated: Select,
     pub patterns: Entry,
     pub revision: Entry,
     pub commit_message: Entry,
@@ -53,12 +54,12 @@ pub fn build() -> (Box, ReposWidgets) {
     repo_id.set_placeholder_text(Some("repo id: user/name"));
     repo_id.set_hexpand(true);
     row1.append(&repo_id);
-    let repo_type = ComboBoxText::new();
+    let repo_type = Select::new();
     for t in ["model", "dataset", "space"] {
         repo_type.append(Some(t), t);
     }
     repo_type.set_active_id(Some("model"));
-    row1.append(&repo_type);
+    row1.append(repo_type.widget());
     let create_btn = Button::new();
     create_btn.set_label("create");
     row1.append(&create_btn);
@@ -89,12 +90,12 @@ pub fn build() -> (Box, ReposWidgets) {
     let space_sdk = Entry::new();
     space_sdk.set_placeholder_text(Some("space-sdk (gradio/docker/...)"));
     row2.append(&space_sdk);
-    let region = ComboBoxText::new();
+    let region = Select::new();
     region.append(Some(""), "region");
     region.append(Some("us"), "us");
     region.append(Some("eu"), "eu");
     region.set_active_id(Some(""));
-    row2.append(&region);
+    row2.append(region.widget());
     let private = CheckButton::with_label("private");
     row2.append(&private);
     let public = CheckButton::with_label("public");
@@ -103,13 +104,13 @@ pub fn build() -> (Box, ReposWidgets) {
     row2.append(&protected);
     let exist_ok = CheckButton::with_label("exist-ok");
     row2.append(&exist_ok);
-    let gated = ComboBoxText::new();
+    let gated = Select::new();
     gated.append(Some(""), "gated");
     for v in ["auto", "manual", "false"] {
         gated.append(Some(v), v);
     }
     gated.set_active_id(Some(""));
-    row2.append(&gated);
+    row2.append(gated.widget());
     root.append(&row2);
 
     let row3 = Box::new(Orientation::Horizontal, 8);

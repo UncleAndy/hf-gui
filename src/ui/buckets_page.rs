@@ -1,7 +1,8 @@
 //! Buckets and sync page.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, CheckButton, ComboBoxText, Entry, Label, Orientation};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, CheckButton, Entry, Label, Orientation};
 
 pub struct BucketsWidgets {
     pub bucket_id: Entry,
@@ -14,7 +15,7 @@ pub struct BucketsWidgets {
     pub filter_from: Entry,
     pub plan: Entry,
     pub apply: Entry,
-    pub region: ComboBoxText,
+    pub region: Select,
     pub private_check: CheckButton,
     pub delete_check: CheckButton,
     pub ignore_times_check: CheckButton,
@@ -53,12 +54,12 @@ pub fn build() -> (Box, BucketsWidgets) {
     bucket_id.set_placeholder_text(Some("bucket id: namespace/name"));
     bucket_id.set_hexpand(true);
     row1.append(&bucket_id);
-    let region = ComboBoxText::new();
+    let region = Select::new();
     region.append(Some(""), "region");
     region.append(Some("us"), "us");
     region.append(Some("eu"), "eu");
     region.set_active_id(Some(""));
-    row1.append(&region);
+    row1.append(region.widget());
     let private_check = CheckButton::with_label("private");
     row1.append(&private_check);
     let list_btn = Button::new();

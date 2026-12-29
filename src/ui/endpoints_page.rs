@@ -1,7 +1,8 @@
 //! Inference Endpoints page.
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, ComboBoxText, Entry, Label, Orientation};
+use crate::ui::select::Select;
+use gtk4::{Box, Button, Entry, Label, Orientation};
 
 pub struct EndpointsWidgets {
     pub namespace: Entry,
@@ -17,7 +18,7 @@ pub struct EndpointsWidgets {
     pub min_replica: Entry,
     pub max_replica: Entry,
     pub scale_timeout: Entry,
-    pub scaling_metric: ComboBoxText,
+    pub scaling_metric: Select,
     pub threshold: Entry,
     pub list_btn: Button,
     pub describe_btn: Button,
@@ -112,12 +113,12 @@ pub fn build() -> (Box, EndpointsWidgets) {
     scale_timeout.set_placeholder_text(Some("scale-to-zero-timeout"));
     scale_timeout.set_width_chars(14);
     row3.append(&scale_timeout);
-    let scaling_metric = ComboBoxText::new();
+    let scaling_metric = Select::new();
     scaling_metric.append(Some(""), "metric");
     scaling_metric.append(Some("pendingRequests"), "pendingRequests");
     scaling_metric.append(Some("hardwareUsage"), "hardwareUsage");
     scaling_metric.set_active_id(Some(""));
-    row3.append(&scaling_metric);
+    row3.append(scaling_metric.widget());
     let threshold = Entry::new();
     threshold.set_placeholder_text(Some("threshold"));
     threshold.set_width_chars(8);
