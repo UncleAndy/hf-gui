@@ -63,6 +63,9 @@ pub struct DownloadOptions {
     pub force_download: bool,
     pub dry_run: bool,
     pub max_workers: Option<u32>,
+    /// Enable Xet downloads (used automatically for files too large for
+    /// regular HTTP download; normally Xet is disabled for resumable HTTP).
+    pub use_xet: bool,
 }
 
 /// Options for `hf upload` / `hf upload-large-folder`.
@@ -2333,7 +2336,9 @@ impl HfClient {
         cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "0");
         // The Xet backend restarts a file after an interruption; the HTTP
         // path resumes .incomplete via Range, which pause/resume relies on.
-        cmd.env("HF_HUB_DISABLE_XET", "1");
+        // Files above the HTTP size limit need Xet; the download manager
+        // detects that error and retries with `use_xet = true`.
+        cmd.env("HF_HUB_DISABLE_XET", if opts.use_xet { "0" } else { "1" });
         SpawnedProcess::new(cmd).map_err(HfError::from)
     }
 }
@@ -2650,6 +2655,7 @@ mod tests {
             force_download: true,
             dry_run: true,
             max_workers: Some(4),
+            use_xet: false,
         };
         let mut child = client.spawn_download_with_options("org/m", &target, &opts).unwrap();
         let mut tries = 0;

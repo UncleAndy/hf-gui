@@ -89,6 +89,19 @@ pub enum ManagerEvent {
     AuthRequired(String, String, String),
 }
 
+/// Detect the `hf` error shown when a file exceeds the regular HTTP download
+/// limit (50 GB) and Xet is required/disabled. In that case the download must
+/// be retried with Xet enabled (`HF_HUB_DISABLE_XET=0`).
+pub fn looks_xet_required(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    text.contains("too large to be downloaded using the regular download method")
+        || text.contains("xet-powered downloads")
+        || text.contains("to use optimized download using xet storage")
+        || (text.contains("hf_xet")
+            && (text.contains("too large") || text.contains("large file")))
+        || (text.contains("xet") && text.contains("too large"))
+}
+
 /// Грубое определение «требуется токен/доступ к репозиторию» по stderr `hf`.
 pub fn looks_auth_required(stderr: &str) -> bool {
     let text = stderr.to_ascii_lowercase();
@@ -595,6 +608,33 @@ impl DownloadManager {
                 .rev()
                 .collect::<Vec<_>>()
                 .join("\n");
+            if code != 0
+                && !rt.task.options.use_xet
+                && looks_xet_required(&stderr_text)
+            {
+                log::op(
+                    "DOWNLOAD",
+                    &format!(
+                        "file too large for HTTP, retrying with Xet enabled: {}",
+                        rt.task.repo_id
+                    ),
+                );
+                rt.task.options.use_xet = true;
+                rt.task.status = TaskStatus::Queued;
+                rt.task.error = None;
+                rt.task.finished_at = None;
+                rt.task.started_at = None;
+                rt.task.progress_pct = None;
+                rt.task.progress_line = None;
+                if let Some(e) = events {
+                    let _ = e.send(ManagerEvent::Progress(
+                        rt.task.id.clone(),
+                        "File requires Xet; retrying with Xet enabled...".into(),
+                    ));
+                }
+                self.queued.push_front(rt.task);
+                continue;
+            }
             rt.task.status = if code == 0 {
                 TaskStatus::Completed
             } else if looks_auth_required(&stderr_text) {
@@ -1001,6 +1041,44 @@ mod tests {
         }
         mgr.clear_finished();
         assert!(mgr.history().is_empty());
+    }
+
+    #[test]
+    fn looks_xet_required_matches_real_and_descriptive_errors() {
+        assert!(looks_xet_required(
+            "ValueError: The file is too large to be downloaded using the regular download method.  Install `hf_xet` with `pip install hf_xet` for xet-powered downloads."
+        ));
+        assert!(looks_xet_required(
+            "To use optimized download using Xet storage, you need to install the hf_xet package."
+        ));
+        assert!(looks_xet_required("This file is too large for regular download; use hf_xet"));
+        assert!(!looks_xet_required("downloading model... 42.5%"));
+        assert!(!looks_xet_required("Access Denied: User has no access to this repository"));
+        assert!(!looks_xet_required(""));
+    }
+
+    #[test]
+    fn xet_required_error_auto_retries_with_xet_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "#!/run/current-system/sw/bin/bash\nif [ \"$HF_HUB_DISABLE_XET\" = \"1\" ]; then\n  echo 'ValueError: The file is too large to be downloaded using the regular download method.  Install hf_xet with pip install hf_xet for xet-powered downloads.' >&2\n  exit 1\nfi\necho 'xet download ok' >&2\nexit 0\n";
+        let client = make_client(&tmp, script);
+        let mut mgr = DownloadManager::new(client, 1);
+        let id = mgr.add("huge/model".to_string());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            mgr.poll(None);
+            let hist = mgr.history().to_vec();
+            if let Some(t) = hist.iter().find(|t| t.id == id) {
+                assert_eq!(t.status, TaskStatus::Completed, "unexpected status");
+                assert!(t.options.use_xet);
+                assert!(hist.iter().filter(|t| t.id == id).count() == 1);
+                break;
+            }
+            if Instant::now() > deadline {
+                panic!("xet fallback did not complete in time");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
