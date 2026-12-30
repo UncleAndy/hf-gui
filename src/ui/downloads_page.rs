@@ -1,7 +1,9 @@
 //! Страница менеджера загрузок: очередь, прогресс, отмена.
 
+use std::cell::Cell;
+
 use gtk4::prelude::*;
-use gtk4::{Box, Label, ListBox, Orientation, Button, ProgressBar};
+use gtk4::{Box, Button, Label, ListBox, Orientation, ProgressBar};
 use crate::downloads::{TaskStatus, DownloadTask};
 
 /// Виджеты страницы загрузок.
@@ -13,6 +15,7 @@ pub struct DownloadsWidgets {
 
 /// Построить страницу загрузок.
 pub fn build() -> (Box, DownloadsWidgets) {
+    install_css();
     let root = Box::new(Orientation::Vertical, 8);
     root.set_margin_top(8);
     root.set_margin_bottom(8);
@@ -58,12 +61,9 @@ pub fn render_tasks<T, D, O>(
     clear_list(widgets);
     widgets.status.set_text(status);
     for t in tasks {
-        let outer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        outer.add_css_class("hf-gui-row");
-        outer.set_margin_start(8);
-        outer.set_margin_end(8);
-        outer.set_margin_top(4);
-        outer.set_margin_bottom(4);
+        let outer = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        outer.add_css_class("hf-gui-download-card");
+        outer.set_hexpand(true);
 
         // Основное содержимое строки (слева).
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
@@ -74,6 +74,8 @@ pub fn render_tasks<T, D, O>(
         title.set_halign(gtk4::Align::Start);
         title.add_css_class("hf-gui-row-title");
         title.set_hexpand(true);
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title.set_tooltip_text(Some(&t.repo_id));
         texts.append(&title);
 
         match &t.status {
@@ -93,8 +95,8 @@ pub fn render_tasks<T, D, O>(
                 s.add_css_class("hf-gui-tag-done");
                 texts.append(&s);
             }
-            TaskStatus::Failed(e) => {
-                let s = Label::new(Some(&format!("✗ {}", e)));
+            TaskStatus::Failed(_) => {
+                let s = Label::new(Some("✗ failed"));
                 s.add_css_class("hf-gui-tag-failed");
                 texts.append(&s);
             }
@@ -149,7 +151,9 @@ pub fn render_tasks<T, D, O>(
             let err_label = Label::new(Some(err));
             err_label.set_halign(gtk4::Align::Start);
             err_label.add_css_class("hf-gui-row-meta");
+            err_label.add_css_class("hf-gui-error-text");
             err_label.set_wrap(true);
+            err_label.set_selectable(true);
             content.append(&err_label);
         }
         // Двойной щелчок по содержимому строки — окно с README модели.
@@ -160,14 +164,47 @@ pub fn render_tasks<T, D, O>(
         }
         outer.append(&content);
 
-        // Кнопки справа: «Пауза» для активной, «Запустить» для остановленной; «Удалить».
-        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        buttons.set_valign(gtk4::Align::Center);
+        // Actions on the right; always visible regardless of error text length.
+        let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        buttons.set_valign(gtk4::Align::Start);
 
-        let active = matches!(t.status, TaskStatus::Running | TaskStatus::Queued);
+        let (toggle_label, toggle_class, toggle_tip, destructive) = match &t.status {
+            TaskStatus::Running | TaskStatus::Queued => (
+                "Pause",
+                "destructive-action",
+                "Pause download",
+                true,
+            ),
+            TaskStatus::Paused => (
+                "Continue",
+                "suggested-action",
+                "Resume paused download",
+                false,
+            ),
+            TaskStatus::Failed(_) => (
+                "Continue",
+                "suggested-action",
+                "Retry failed download",
+                false,
+            ),
+            TaskStatus::Cancelled => (
+                "Continue",
+                "suggested-action",
+                "Retry cancelled download",
+                false,
+            ),
+            TaskStatus::Completed => (
+                "Download again",
+                "suggested-action",
+                "Download the model again",
+                false,
+            ),
+        };
         let toggle = Button::new();
-        toggle.set_label(if active { "Pause" } else { "Run" });
-        toggle.add_css_class(if active { "destructive-action" } else { "suggested-action" });
+        toggle.set_label(toggle_label);
+        toggle.add_css_class(toggle_class);
+        toggle.set_tooltip_text(Some(toggle_tip));
+        let _ = destructive;
         let on_toggle_btn = on_toggle.clone();
         let id = t.id.clone();
         toggle.connect_clicked(move |_| on_toggle_btn(&id));
@@ -176,16 +213,87 @@ pub fn render_tasks<T, D, O>(
         let delete = Button::new();
         delete.set_label("Delete");
         delete.add_css_class("destructive-action");
+        delete.set_tooltip_text(Some("Delete model and remove from the list"));
         let on_delete_btn = on_delete.clone();
         let id2 = t.id.clone();
         delete.connect_clicked(move |_| on_delete_btn(&id2));
         buttons.append(&delete);
 
         outer.append(&buttons);
-        widgets.list.append(&outer);
+
+        let list_row = gtk4::ListBoxRow::new();
+        list_row.set_activatable(false);
+        list_row.set_selectable(false);
+        list_row.add_css_class("hf-gui-download-row");
+        list_row.set_child(Some(&outer));
+        widgets.list.append(&list_row);
     }
 }
 
+fn install_css() {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    INSTALLED.with(|installed| {
+        if installed.get() {
+            return;
+        }
+        let Some(display) = gtk4::gdk::Display::default() else {
+            return;
+        };
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(DOWNLOADS_CSS);
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        installed.set(true);
+    });
+}
+
+const DOWNLOADS_CSS: &str = r#"
+.hf-gui-downloads-list {
+  padding: 4px 6px 8px 6px;
+}
+.hf-gui-download-row {
+  margin: 6px 0;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+.hf-gui-download-card {
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background-color: rgba(127, 127, 127, 0.07);
+}
+.hf-gui-tag-failed {
+  color: #e01b24;
+  font-weight: 600;
+}
+.hf-gui-tag-running {
+  color: #3584e4;
+  font-weight: 600;
+}
+.hf-gui-tag-done {
+  color: #26a269;
+  font-weight: 600;
+}
+.hf-gui-tag-paused {
+  color: #e5a50a;
+  font-weight: 600;
+}
+.hf-gui-tag-cancelled,
+.hf-gui-tag-queued {
+  color: rgba(127, 127, 127, 0.95);
+  font-weight: 600;
+}
+.hf-gui-error-text {
+  color: #e01b24;
+}
+"#;
 pub fn clear_list(widgets: &DownloadsWidgets) {
     while let Some(child) = widgets.list.first_child() {
         widgets.list.remove(&child);
